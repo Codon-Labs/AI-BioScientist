@@ -73,6 +73,7 @@ KNOWN_TOOL_SOURCES = {
     "europepmc": ("literature", "free_public", "in-process:app.tools.europepmc", False, False),
     "open_targets": ("drug_discovery", "free_public", "in-process:app.tools.open_targets", False, False),
     "literature_discovery": ("literature", "free_public", "in-process:app.tools.literature_discovery", False, False),
+    "web_paper_discovery": ("literature", "free_public", "in-process:app.tools.web_paper_discovery", False, False),
     "ensembl": ("genomics", "free_public", "in-process:app.tools.ensembl", False, False),
     # Predicts a variant's functional consequence (missense/nonsense/
     # splice-site, SIFT/PolyPhen) for a variant not yet curated in

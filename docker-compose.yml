@@ -132,6 +132,13 @@ services:
       # through to the container at all -- Camofox itself could be
       # perfectly healthy and every download would still silently fail.
       SCIHUB_MIRROR_URLS: ${SCIHUB_MIRROR_URLS:-}
+      # Web paper discovery (app/tools/web_paper_discovery.py). Blank =
+      # the tool reports "not configured". These must be listed here to
+      # reach the container -- .env alone is not enough (same gap as
+      # SCIHUB_MIRROR_URLS above).
+      OPENSERP_URL: ${OPENSERP_URL:-}
+      OPENSERP_ENGINES: ${OPENSERP_ENGINES:-duckduckgo,bing}
+      FIRECRAWL_URL: ${FIRECRAWL_URL:-}
       # Two mutually exclusive ways to authenticate the `claude` CLI
       # (app/claude_runner.py) -- pick whichever you actually have:
       #  (a) API key: set ANTHROPIC_API_KEY below, nothing else to do.

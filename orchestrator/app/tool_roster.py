@@ -82,6 +82,7 @@ from app.tools.kinetic_simulation import build_kinetic_simulation_mcp_server
 from app.tools.kraken2_classify import build_kraken2_classify_mcp_server
 from app.tools.lightdock_docking import build_lightdock_docking_mcp_server
 from app.tools.literature_discovery import build_literature_discovery_mcp_server
+from app.tools.web_paper_discovery import build_web_paper_discovery_mcp_server
 from app.tools.mhcflurry_binding import build_mhcflurry_binding_mcp_server
 from app.tools.memory_recall import build_memory_recall_mcp_server
 from app.tools.minimap2_align import build_minimap2_mcp_server
@@ -202,6 +203,12 @@ TOOL_BUILDERS = {
             "mcp__literature_discovery__download_paper",
             "mcp__literature_discovery__read_paper",
         ],
+    ),
+    # Deliberately NOT in LANDSCAPE_SCAN_TOOL_NAMES: it is slow (minutes) and
+    # makes dozens of page loads -- a main-run tool, not a survey lookup.
+    "web_paper_discovery": (
+        "web_paper_discovery", build_web_paper_discovery_mcp_server,
+        ["mcp__web_paper_discovery__find_papers_web"],
     ),
     "ensembl": ("ensembl", build_ensembl_mcp_server, ["mcp__ensembl__search_gene"]),
     "ensembl_vep": ("ensembl_vep", build_ensembl_vep_mcp_server, ["mcp__ensembl_vep__predict_variant_effect"]),

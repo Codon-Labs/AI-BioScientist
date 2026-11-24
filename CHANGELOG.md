@@ -4,6 +4,39 @@ All notable changes to this project are logged here. Format loosely follows [Kee
 
 ## [Unreleased]
 
+### 2026-11-03 -- Web paper discovery (`find_papers_web`): OpenSERP search + Firecrawl scrape
+
+New tool `app/tools/web_paper_discovery.py` (MCP server `web_paper_discovery`, one tool). One call: an LLM
+infers the researcher's end goal and writes up to 20 search queries -> OpenSERP `/mega/search` for each ->
+the top ~60 unique result pages are scraped (Firecrawl, falling back to OpenSERP `/extract`) -> DOI / PMID /
+PMCID are extracted by plain code (URL, citation metadata, top of page, snippet), with identifiers a page is
+*about* kept apart from ones it merely *cites* -> every ID is confirmed in OpenAlex (batched) and deduplicated.
+Scraped page text never reaches the agent's LLM; only OpenAlex metadata and bare IDs do. Targets on private /
+loopback / tailnet addresses and shadow-library hosts are refused before any request is made. Finds
+identifiers only; it does not download PDFs. Full result is written to `<experiment>/web_discovery/*.json` and
+verified papers are added to `papers.json` as `discovered` (never downgrading an existing status).
+
+- Config: `OPENSERP_URL`, `OPENSERP_ENGINES`, `FIRECRAWL_URL` (+ `web_discovery_*` knobs in `app/config.py`).
+  Blank `OPENSERP_URL` = tool says "not configured". Added to `.env.example` and, so they actually reach the
+  container, to `docker-compose.yml`'s orchestrator `environment:`.
+- Wiring: `TOOL_BUILDERS["web_paper_discovery"]`, `KNOWN_TOOL_SOURCES` in `scripts/seed_dev_data.py`, system-prompt
+  paragraph in `claude_runner.py`. Deliberately NOT in `LANDSCAPE_SCAN_TOOL_NAMES` (minutes-long, dozens of loads).
+  The live dev DB got its `tool_source` + `tool_binding` rows (116 -> 117 sources, bound to the active agent).
+- Tests: `tests/test_web_paper_discovery.py`, 51 deterministic tests (no network): ID extraction, SSRF/shadow-library
+  refusal, plan parsing + fallback, ranking, full pipeline against mocked OpenSERP/Firecrawl/OpenAlex, degradation
+  with Firecrawl down / search down, manifest non-downgrade.
+- **Live run (real OpenSERP + Firecrawl + OpenAlex + LLM planner), olaparib-resistance question:** 20 queries, 201
+  unique URLs, 60 pages attempted (30 readable; PMC/PubMed/ScienceDirect return cookie walls or errors), 182 s,
+  59 papers confirmed in OpenAlex + 30 unconfirmed, 39 of 40 top "cited inside the pages" DOIs confirmed.
+- **Two real bugs found by that run, fixed, regression-tested:** (1) OpenAlex writes PMC IDs digits-only
+  (`.../pmc/articles/12108591`), my parser required the `PMC` prefix, so every PMC-identified paper stayed
+  unconfirmed; (2) DOIs scraped with URL tails (`/789527/title-slug`, `~slug`, `v1` on bioRxiv's new `10.64898`
+  prefix) are now retried in cleaned form. Re-resolving the saved live IDs: 29 of 30 previously unconfirmed now confirm.
+- **NOT verified:** a live round-trip through a real Mattermost message (the pipeline above was run directly, not via
+  the webhook) -- per this project's own rule, do that before calling it end-to-end verified. The 240 s time budget
+  was not hit (182 s) but a slower day could hit it. Pages behind cookie walls (PMC, PubMed, ScienceDirect) are
+  identified by URL only. No PDF acquisition was added.
+
 ### STATUS CHECKPOINT — 2026-08-30, session paused mid-verification (read this first)
 
 **Done and verified, safe to trust:**

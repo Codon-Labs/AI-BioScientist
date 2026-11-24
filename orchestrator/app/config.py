@@ -57,6 +57,24 @@ class Settings(BaseSettings):
     # go down/get blocked at any given time) -- e.g.
     # "https://sci-hub.se,https://sci-hub.ren,https://sci-hub.st"
     scihub_mirror_urls: str = ""  # PLACEHOLDER -- fill in your working mirrors
+
+    # Web paper discovery (app/tools/web_paper_discovery.py): OpenSERP
+    # (multi-engine web search API, https://github.com/karust/openserp) +
+    # Firecrawl (self-hosted scraper). Both blank = the tool reports "not
+    # configured" instead of failing, so a fresh clone without either
+    # service still runs. OpenSERP alone is enough to get a (thinner) list:
+    # without Firecrawl, pages are read through OpenSERP's own /extract.
+    openserp_url: str = ""  # e.g. http://localhost:7000
+    openserp_engines: str = "duckduckgo,bing"  # comma-separated; google also available
+    firecrawl_url: str = ""  # e.g. http://localhost:3002
+    web_discovery_max_queries: int = 20
+    web_discovery_results_per_query: int = 10
+    web_discovery_max_pages: int = 60  # unique URLs scraped per call (highest-ranked first)
+    web_discovery_search_concurrency: int = 4
+    # Keep <= the Firecrawl instance's browser pool (BROWSER_POOL_SIZE) + 1.
+    web_discovery_scrape_concurrency: int = 3
+    web_discovery_time_budget_seconds: int = 240  # soft wall-clock cap; partial results beyond it
+
     # Where downloaded PDFs are saved, one file per DOI. Used only as the
     # fallback when no Experiment is in scope (app/experiment_context.py) --
     # e.g. standalone tool calls outside a live agent run. A real agent run

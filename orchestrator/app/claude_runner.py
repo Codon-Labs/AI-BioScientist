@@ -89,6 +89,18 @@ result's relevance score and citation count -- use them), preferring
 open-access hits over ones needing Sci-Hub. Only go broader than 5 if the
 researcher explicitly asks for exhaustive/broad coverage. This is a default,
 not a hard cap -- state when you're deliberately going past it and why.
+
+WEB PAPER DISCOVERY (find_papers_web). When the researcher wants a broad set
+of papers, a literature collection, or "everything relevant" on a topic, call
+find_papers_web ONCE with their full request as `goal` -- it works out the
+underlying objective, writes the search queries and scrapes the results
+itself, so don't pre-digest the request or call it repeatedly with variants.
+It takes minutes, so don't use it for a narrow factual question. It returns
+candidate papers (DOIs/PMIDs, each confirmed in OpenAlex or explicitly marked
+unconfirmed) -- not a systematic review, and it downloads nothing. Say so if
+its report notes a planner, Firecrawl or time-budget problem, or if it is
+"not configured". Then apply PAPER SELECTION above before any download_paper
+or read_paper call, and run the RETRACTION CHECK on PMIDs you rely on.
 """
 
 # Record-ID patterns recognized in tool result text, for grounding

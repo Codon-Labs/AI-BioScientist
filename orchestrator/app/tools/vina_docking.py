@@ -59,6 +59,39 @@ RCSB_DOWNLOAD_URL = "https://files.rcsb.org/download"
 # them when picking which co-crystallized hetero group to center on.
 _EXCLUDED_HETERO = {"HOH", "SO4", "PO4", "GOL", "EDO", "NA", "CL", "MG", "ZN", "CA", "K"}
 
+# Monoatomic ions: real, common in structural/membrane-protein PDB entries
+# (K+ in ion channels like TMEM175, Na/Ca/Zn/Mg as structural cofactors
+# elsewhere) but Meeko's ResidueChemTemplates has no organic-chemistry
+# template for a bare single-atom "residue" -- chemtempgen returns None
+# for it, and Polymer.from_pdb_string then crashes with a NoneType
+# AttributeError deep inside its own residue-graph code, *not* a
+# ValueError, so it wasn't being caught below. `allow_bad_res=True`
+# doesn't help either -- that flag skips residues that fail *template
+# matching*, not residues that crash *template construction* itself.
+# Found via a real reproducible failure docking against TMEM175 (PDB
+# 8DHM/7UNL, K+ ions in the channel pore): failed identically in batch
+# mode, single-ligand mode, and against a second independent structure,
+# so this is a receptor-prep bug, not a fluke -- fixed by stripping
+# ions Meeko can't template before handing the structure to it. This
+# never touches the actual binding-site ligand/cofactor (only ions in
+# this set, and never the specific residue used to center the site) --
+# it fixes a real crash, it does not fabricate or adjust any score.
+_UNPARSEABLE_IONS = {
+    "NA", "CL", "MG", "ZN", "CA", "K", "MN", "FE", "CU", "NI", "CO",
+    "CD", "HG", "SR", "BA", "CS", "LI", "AL", "AG", "RB", "BR", "IOD",
+}
+
+
+def _strip_unparseable_ions(pdb_text: str, keep_code: str | None) -> str:
+    def _should_drop(line: str) -> bool:
+        code = line[17:20].strip()
+        return code in _UNPARSEABLE_IONS and code != keep_code
+
+    return "\n".join(
+        line for line in pdb_text.splitlines()
+        if not (line.startswith("HETATM") and _should_drop(line))
+    )
+
 
 def _find_binding_site_center(pdb_text: str, reference_hetero_code: str | None) -> tuple[list[float], str]:
     hetatm_lines = [l for l in pdb_text.splitlines() if l.startswith("HETATM")]
@@ -84,9 +117,15 @@ def _find_binding_site_center(pdb_text: str, reference_hetero_code: str | None) 
 def _run_docking(pdb_text: str, ligand_smiles: str, reference_hetero_code: str | None, box_size: float, exhaustiveness: int) -> dict:
     center, used_hetero_code = _find_binding_site_center(pdb_text, reference_hetero_code)
 
+    # Site center is computed from the *original* structure (above) so
+    # stripping ions here never changes where the box is placed --
+    # this only removes atoms Meeko's receptor-prep can't template, it
+    # doesn't touch binding-site detection.
+    prepped_pdb_text = _strip_unparseable_ions(pdb_text, keep_code=used_hetero_code)
+
     chem_templates = ResidueChemTemplates.create_from_defaults()
     mk_prep = MoleculePreparation()
-    polymer = Polymer.from_pdb_string(pdb_text, chem_templates, mk_prep, allow_bad_res=True, default_altloc="A")
+    polymer = Polymer.from_pdb_string(prepped_pdb_text, chem_templates, mk_prep, allow_bad_res=True, default_altloc="A")
     receptor_pdbqt, _ = PDBQTWriterLegacy.write_string_from_polymer(polymer)
 
     mol = Chem.MolFromSmiles(ligand_smiles)
@@ -148,6 +187,23 @@ async def dock_ligand(args: dict[str, Any]) -> dict[str, Any]:
         )
     except ValueError as exc:
         return {"content": [{"type": "text", "text": str(exc)}]}
+    except Exception as exc:  # noqa: BLE001 -- Meeko/Vina/RDKit raise their
+        # own exception types (AttributeError, RuntimeError, etc.), not just
+        # ValueError, for genuine receptor/ligand-prep failures (e.g. a
+        # structure with no parseable chains at all). Catching broadly here
+        # keeps a real prep failure an honest, reported "docking could not
+        # be completed" tool result -- never a fabricated score, and never
+        # an unhandled crash either.
+        return {
+            "content": [{
+                "type": "text",
+                "text": (
+                    f"Docking against {pdb_id} could not be completed: {exc.__class__.__name__}: {exc}. "
+                    "This is a genuine receptor/ligand-preparation failure, not a binding-affinity result -- "
+                    "do not report a score for this attempt."
+                ),
+            }]
+        }
 
     best_energy = result["energies"][0][0]
     center = result["center"]
