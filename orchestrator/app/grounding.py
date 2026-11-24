@@ -66,7 +66,6 @@ async def create_response(
     body: str,
     provenance_type: str,
     citations: list[Citation] | None = None,
-    mattermost_message_id: str | None = None,
     requires_expert_review: bool = False,
 ) -> Response:
     if provenance_type not in PROVENANCE_TYPES:
@@ -95,7 +94,6 @@ async def create_response(
         task_id=task_id,
         body=body,
         provenance_type=provenance_type,
-        mattermost_message_id=mattermost_message_id,
         requires_expert_review=requires_expert_review,
     )
     db.add(response)

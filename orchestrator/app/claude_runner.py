@@ -118,6 +118,8 @@ RECORD_REF_PATTERNS: list[tuple[str, re.Pattern]] = [
         "UniProt ID {}",
         re.compile(r"\b((?:[OPQ][0-9][A-Z0-9]{3}[0-9])|(?:[A-NR-Z][0-9][A-Z][A-Z0-9]{2}[0-9](?:[A-Z][A-Z0-9]{2}[0-9])?))\b"),
     ),
+    # web_search / web_scrape / web_map ... (app/tools/web_services.py) tag every source [web:<url>]
+    ("Web page {}", re.compile(r"\[web:(https?://[^\s\]]+)\]")),
     ("ClinVar ID {}", re.compile(r"\b(VCV\d+)\b")),
     ("gnomAD variant {}", re.compile(r"\b([0-9XYM]{1,2}-\d+-[ACGT]+-[ACGT]+)\b")),
     # Lowercase-only prefix (KEGG organism/map codes: hsa, map, ko, ec, rn,

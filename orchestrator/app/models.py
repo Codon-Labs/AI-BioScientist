@@ -22,11 +22,9 @@ class Org(Base):
 
     id: Mapped[uuid.UUID] = _uuid_pk()
     name: Mapped[str] = mapped_column(String, nullable=False)
-    mattermost_team_id: Mapped[str] = mapped_column(String, nullable=False)
-    # docs/10-build-plan.md Phase 4, FR-10: the human-facing surface of the
-    # TOOL_CALL table -- every response's grounding summary is also posted
-    # here, for audit visibility separate from the conversational channel.
-    grounding_log_channel_id: Mapped[str | None] = mapped_column(String, nullable=True)
+    # Stable human-readable key for the org (was the Mattermost team id before
+    # Mattermost was removed -- docs/23-claude-code-obsidian.md).
+    slug: Mapped[str] = mapped_column(String, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
     agents: Mapped[list["Agent"]] = relationship(back_populates="org")
@@ -40,12 +38,6 @@ class Agent(Base):
     id: Mapped[uuid.UUID] = _uuid_pk()
     org_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("org.id"), nullable=False)
     name: Mapped[str] = mapped_column(String, nullable=False)
-    mattermost_bot_user_id: Mapped[str] = mapped_column(String, nullable=False)
-    # Encrypted via app.vault (same boundary as CREDENTIAL.encrypted_value) --
-    # needed so the agent can post its response back via the REST API
-    # (async path, docs/05-ux-behavior.md FR-7) rather than the synchronous
-    # Outgoing Webhook response, which is too slow for a real agent call.
-    encrypted_mattermost_bot_token: Mapped[str | None] = mapped_column(Text, nullable=True)
     cluster: Mapped[str] = mapped_column(String, nullable=False)  # e.g. "literature", "drug_discovery"
     feasibility_tier_note: Mapped[str | None] = mapped_column(Text, nullable=True)
     active: Mapped[bool] = mapped_column(Boolean, default=True)
@@ -117,11 +109,11 @@ class Credential(Base):
 
 class Experiment(Base):
     """One research investigation -- the real unit "save this experiment's own
-    folder" refers to, above Task (docs/... -- see the Experiments plan). A
-    Mattermost channel's *current* experiment is resolved as the most recent
-    status='active' row for that channel_id; `/experiment start`/`end` control
-    it explicitly, and a plain message auto-creates one (name=None) if none is
-    open yet, so nothing is ever lost to a forgotten command.
+    folder" refers to, above Task (docs/... -- see the Experiments plan).
+    Created explicitly through the experiments API (Claude Code's MCP tools,
+    docs/23-claude-code-obsidian.md); several can be active at once, each
+    addressed by its own id. `slug` names its note folder in the Obsidian
+    vault.
     """
 
     __tablename__ = "experiment"
@@ -129,8 +121,9 @@ class Experiment(Base):
     id: Mapped[uuid.UUID] = _uuid_pk()
     org_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("org.id"), nullable=False)
     agent_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("agent.id"), nullable=False)
-    channel_id: Mapped[str] = mapped_column(String, nullable=False)
     name: Mapped[str | None] = mapped_column(String, nullable=True)
+    slug: Mapped[str | None] = mapped_column(String, nullable=True)
+    question: Mapped[str | None] = mapped_column(Text, nullable=True)  # the research question this experiment answers
     status: Mapped[str] = mapped_column(String, default="active")  # active|closed
     # Resolved once at creation (data/Experiments/<id>) and stored rather than
     # recomputed on read -- same precedent as Response.provenance_type.
@@ -144,7 +137,7 @@ class Experiment(Base):
 
 
 class Task(Base):
-    """One delegated unit of work -- a Mattermost thread. `parent_task_id`
+    """One delegated unit of work -- one turn of an experiment. `parent_task_id`
     models multi-agent flagship-pipeline hand-off (docs/06-data-model.md's
     'Key design decisions' section) as a tree."""
 
@@ -158,7 +151,7 @@ class Task(Base):
     # precedent as every other additive column in this file's migration
     # history) -- every Task created going forward always gets one.
     experiment_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("experiment.id"), nullable=True)
-    mattermost_thread_id: Mapped[str] = mapped_column(String, nullable=False)
+    client_ref: Mapped[str | None] = mapped_column(String, nullable=True)  # caller-supplied correlation id, optional
     requested_by_user_id: Mapped[str] = mapped_column(String, nullable=False)
     status: Mapped[str] = mapped_column(String, default="pending")  # pending|running|completed|failed
     # Multi-stage research pipeline plan: distinguishes a Landscape Scan's own
@@ -215,7 +208,9 @@ class Response(Base):
     # Section 4) -- stored rather than recomputed on every read, same
     # precedent as provenance_type itself.
     requires_expert_review: Mapped[bool] = mapped_column(Boolean, default=False)
-    mattermost_message_id: Mapped[str | None] = mapped_column(String, nullable=True)
+    # Path (relative to the Obsidian vault root, no extension) of the note this
+    # response was written to -- set by app/kg_export.py after a vault sync.
+    vault_note: Mapped[str | None] = mapped_column(String, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
     task: Mapped["Task"] = relationship(back_populates="responses")
@@ -286,7 +281,7 @@ class ReferenceDataSource(Base):
 
 class Attachment(Base):
     """Multi-stage research pipeline plan, ingestion stage: one row per real
-    file a researcher attached to a Mattermost post or per URL pasted in
+    file a researcher attached to an experiment or per URL pasted in
     their message text -- an audit trail that didn't exist before (unlike
     ToolCall, nothing previously recorded what raw material a researcher
     actually supplied). `storage_path` points at the downloaded/fetched raw
@@ -299,8 +294,8 @@ class Attachment(Base):
     id: Mapped[uuid.UUID] = _uuid_pk()
     experiment_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("experiment.id"), nullable=False)
     task_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("task.id"), nullable=True)
-    source_type: Mapped[str] = mapped_column(String, nullable=False)  # mattermost_file|url
-    original_ref: Mapped[str] = mapped_column(String, nullable=False)  # Mattermost file_id or the raw URL
+    source_type: Mapped[str] = mapped_column(String, nullable=False)  # file|url
+    original_ref: Mapped[str] = mapped_column(String, nullable=False)  # original filename or the raw URL
     filename_or_title: Mapped[str | None] = mapped_column(String, nullable=True)
     detected_format: Mapped[str] = mapped_column(String, nullable=False)
     storage_path: Mapped[str] = mapped_column(String, nullable=False)

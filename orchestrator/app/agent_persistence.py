@@ -1,7 +1,7 @@
 """Shared persistence for a claude_runner.run_agent() RunnerResult -- turns
 its real tool calls and citations into ToolCall/GroundingLink/Response rows
 through grounding.py's create_response() gate. Extracted out of
-app/routers/mattermost_webhook.py's inline block (multi-stage research
+the old chat webhook's inline block (multi-stage research
 pipeline plan) so app/landscape_scan.py can reuse the exact same
 persistence path instead of duplicating it -- the Landscape Scan's own
 Task/Response get real ToolCall rows and real citation/grounding treatment
@@ -37,7 +37,6 @@ async def persist_agent_run(
     task_id: uuid.UUID,
     roster: ToolRoster,
     result: RunnerResult,
-    mattermost_message_id: str | None = None,
 ) -> PersistedAgentRun:
     """Persists every real tool call the runner made as a ToolCall row,
     maps each surviving citation to its persisted row, and creates the
@@ -45,7 +44,7 @@ async def persist_agent_run(
     actually survives the roster-mapping filter below (an unrecognized mcp
     server can, rarely, drop every citation the runner found) rather than
     trusting the runner's own pre-filter judgment -- same logic
-    mattermost_webhook.py used inline before this was extracted."""
+    the old chat webhook used inline before this was extracted."""
     tool_call_rows: list[ToolCall] = []
     for tc in result.tool_calls:
         tool_source = roster.tool_source_by_mcp_name.get(tc.mcp_server_name)
@@ -97,7 +96,6 @@ async def persist_agent_run(
         body=result.body,
         provenance_type=final_provenance,
         citations=citations or None,
-        mattermost_message_id=mattermost_message_id,
         requires_expert_review=requires_review,
     )
 

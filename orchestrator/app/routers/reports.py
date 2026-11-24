@@ -1,7 +1,7 @@
 """Serves the full body of a Response as a plain markdown file
 (docs/05-ux-behavior.md Section 3) -- the "link-out to a plain rendered
 HTML/markdown file the Orchestrator Service serves locally" for
-structured output too large to render inline in a Mattermost
+structured output too large to render inline in a chat/terminal
 attachment. No canvas view at MVP; this is it.
 
 Also serves an auto-generated Methods section per Experiment

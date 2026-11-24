@@ -15,14 +15,10 @@ class Settings(BaseSettings):
     orchestrator_db_url: str = (
         "postgresql+asyncpg://aiscientist:dev_only_change_me@localhost:5432/orchestrator"
     )
-    mattermost_url: str = "http://localhost:8065"
-    mattermost_webhook_secret: str = ""  # verifies inbound Outgoing Webhook calls
-    # Verifies inbound /experiment Slash Command calls -- a *separate*
-    # secret from mattermost_webhook_secret above because Mattermost
-    # auto-generates its own token per integration at creation time (no way
-    # to set a custom one); a Slash Command and an Outgoing Webhook can
-    # never share one value.
-    mattermost_experiment_command_secret: str = ""
+    # Optional shared secret for the experiments API. When set, every request must send
+    # `Authorization: Bearer <token>`. The compose file only publishes the API on
+    # 127.0.0.1, so this is defence in depth, but set it before exposing the port.
+    api_token: str = ""
     anthropic_api_key: str = ""
     credential_vault_key: str = ""
     # Flat, one-DOI-per-line Sci-Hub archive index used for the local
@@ -32,35 +28,29 @@ class Settings(BaseSettings):
     scihub_doi_index_path: str = (
         "../data/Databases/scihub/sci-hub-doi-2022-02-12.txt"
     )
-    # Base URL for links the Orchestrator posts into Mattermost that a
-    # human clicks from their own browser (docs/05-ux-behavior.md Section 3's
-    # full-report link-out) -- NOT the same as mattermost_url, which is
-    # how the Orchestrator itself reaches Mattermost's API. Defaults to
-    # localhost since local dev browses from the host, not a container.
+    # Where the Obsidian vault lives (docs/23-claude-code-obsidian.md). Every
+    # experiment turn, paper and knowledge-graph entity is written here as
+    # linked markdown notes. Inside docker-compose this is the /vault mount;
+    # leave empty to disable vault writes entirely.
+    vault_path: str = "../vault"
+    # Base URL used in links back to this service (full-report link-outs).
+    # Defaults to localhost since local dev browses from the host.
     orchestrator_public_url: str = "http://localhost:8000"
     # OpenAlex API key (app/tools/literature_discovery.py). Without one,
     # requests draw on the small anonymous daily budget shared by everyone
     # on the host's IP address; a free key has its own budget.
     openalex_api_key: str = ""
 
-    # Full-text acquisition (app/tools/literature_discovery.py
-    # download_paper): Camofox stealth headless browser --
-    # https://github.com/jo-inc/camofox-browser
-    # (Vault/AI-Tools/camofox-browser-stealth-headless-browser-2026-08-16.md).
-    # Drives the real sci-hub UI (paste DOI, click open, click the page's
-    # own save button) and captures the resulting native browser download
-    # -- see _try_camofox in literature_discovery.py for the verified API
-    # shape (POST /tabs, GET /tabs/:id/snapshot, POST /tabs/:id/{type,
-    # click,wait}, GET /tabs/:id/downloads, DELETE /tabs/:id).
-    camofox_api_url: str = ""  # e.g. http://localhost:9377
-    # Only needed if the Camofox server sets CAMOFOX_ACCESS_KEY -- sent as
-    # `Authorization: Bearer <key>` on every request. Leave blank for a
-    # loopback-only/no-auth deployment.
-    camofox_access_key: str = ""
-    # Comma-separated Sci-Hub mirrors Camofox tries in order (some mirrors
-    # go down/get blocked at any given time) -- e.g.
-    # "https://sci-hub.se,https://sci-hub.ren,https://sci-hub.st"
-    scihub_mirror_urls: str = ""  # PLACEHOLDER -- fill in your working mirrors
+    # Web search and scraping (app/web_services.py, docs/23-claude-code-obsidian.md).
+    # These replace the Camofox stealth browser. Search is OpenSERP and scraping is
+    # FireCrawl, each the only provider for its job -- there is deliberately no
+    # fallback to anything else, so a failure is reported, not masked. Both default to
+    # the self-hosted instances on the tailnet (OpenSERP on the Pi, FireCrawl on the LOQ).
+    openserp_url: str = "http://100.65.71.66:7000"
+    firecrawl_url: str = "http://100.73.241.74:3002"
+    # Only if the FireCrawl instance enforces auth (sent as `Authorization: Bearer`).
+    firecrawl_api_key: str = ""
+    web_request_timeout_s: float = 90.0  # OpenSERP answers in 5-15 s; FireCrawl renders a real browser page
     # Where downloaded PDFs are saved, one file per DOI. Used only as the
     # fallback when no Experiment is in scope (app/experiment_context.py) --
     # e.g. standalone tool calls outside a live agent run. A real agent run

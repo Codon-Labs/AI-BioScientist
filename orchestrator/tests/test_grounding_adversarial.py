@@ -47,7 +47,6 @@ class _Seeded:
         async with async_session() as db:
             experiment = Experiment(
                 org_id=self.org_id, agent_id=self.agent_id,
-                channel_id=f"test-ground-{uuid.uuid4()}",
                 name="Grounding adversarial test", folder_path="/tmp/ground-test",
             )
             db.add(experiment)
@@ -56,7 +55,7 @@ class _Seeded:
 
             task = Task(
                 org_id=self.org_id, agent_id=self.agent_id, experiment_id=self.experiment_id,
-                mattermost_thread_id=f"thread-{uuid.uuid4()}", requested_by_user_id="test-user",
+                client_ref=f"thread-{uuid.uuid4()}", requested_by_user_id="test-user",
                 raw_request="Look up PMID 12345678.", status="completed",
             )
             db.add(task)

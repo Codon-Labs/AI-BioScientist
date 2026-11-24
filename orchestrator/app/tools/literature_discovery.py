@@ -27,10 +27,12 @@ Two tools:
     corpus itself (the flat DOI list) carries no OA/licensing metadata
     of its own and can't be trusted alone to decide this.
 
-A third tool, download_paper, does the actual full-text PDF acquisition:
-given DOIs from the two tools above, it drives the Camofox stealth
-browser through the real Sci-Hub UI (paste DOI, open, click save) and
-saves each resulting PDF to the shared project-local papers directory.
+A third tool, download_paper, does the actual full-text acquisition, for
+open-access papers only: a direct PDF download when OpenAlex knows a PDF URL,
+otherwise FireCrawl reads the open-access page (or PDF) into markdown
+(app/web_services.py). There is no browser automation and no paywall bypass;
+a paper that is not open access is reported as not retrievable, and the
+researcher can upload the PDF instead.
 """
 import asyncio
 import base64
@@ -46,6 +48,7 @@ import httpx
 
 from claude_agent_sdk import create_sdk_mcp_server, tool
 
+from app import web_services
 from app.config import settings
 from app.experiment_context import findings_dir, load_manifest, papers_dir, update_manifest_entry
 from app.llm_backend import LLMBackendError
@@ -455,11 +458,11 @@ async def _grep_scihub_index(dois: list[str]) -> set[str]:
     "check_scihub_availability",
     "Given a list of DOIs, check full-text availability. This tool "
     "checks OpenAlex open-access status itself first -- if a DOI turns "
-    "out to be legally open access, it reports that instead of Sci-Hub, "
-    "even if you didn't already check. Only DOIs that are genuinely not "
-    "open access get checked against the local Sci-Hub index. Always "
-    "label a Sci-Hub-sourced citation as Sci-Hub-tier, never as open "
-    "access.",
+    "out to be legally open access, it says so (and download_paper can "
+    "retrieve it). DOIs that are not open access are only checked against "
+    "the local archive index to tell you they exist -- the platform does "
+    "not retrieve paywalled papers, so ask the researcher to upload the "
+    "PDF instead.",
     {"dois": list},
 )
 async def check_scihub_availability(args: dict[str, Any]) -> dict[str, Any]:
@@ -483,7 +486,10 @@ async def check_scihub_availability(args: dict[str, Any]) -> dict[str, Any]:
                 "(prefer this over Sci-Hub)"
             )
         elif doi in found:
-            lines.append(f"- DOI {doi}: available via Sci-Hub -- https://sci-hub.se/{doi}")
+            lines.append(
+                f"- DOI {doi}: not open access (it appears in the local Sci-Hub archive index, but this "
+                "platform does not retrieve paywalled papers -- ask the researcher to upload the PDF)"
+            )
         else:
             lines.append(f"- DOI {doi}: not open access and not found in the Sci-Hub archive")
     return {"content": [{"type": "text", "text": "\n".join(lines)}]}
@@ -491,7 +497,7 @@ async def check_scihub_availability(args: dict[str, Any]) -> dict[str, Any]:
 
 # How many downloads run concurrently -- bounded rather than unbounded
 # asyncio.gather so a large result set (many discover_papers calls feeding
-# one download_paper call) doesn't hammer Camofox with dozens of
+# one download_paper call) doesn't hammer FireCrawl (2 concurrent jobs) with dozens of
 # simultaneous tab sessions at once.
 _DOWNLOAD_CONCURRENCY = 5
 
@@ -500,147 +506,9 @@ def _doi_to_filename(doi: str) -> str:
     return doi.replace("/", "_") + ".pdf"
 
 
-# Live-verified (2026-08-22) against sci-hub.ren + Sci-Doc-Hub's own PDF
-# host (sci.bban.top): every landing page renders a "save" button (an
-# accessible <button> in the TOP-LEVEL page, not buried inside the
-# embedded PDF viewer) that triggers a genuine browser download when
-# clicked -- Camofox's Playwright download listener captures it
-# automatically (see external/camofox-browser/lib/downloads.js). This is
-# the same click a human would make, so it goes through the real browser
-# network stack: no bare-httpx GET (hits the host's 403 anti-bot check,
-# which the user said to leave unfixed) and no in-page fetch() (hits
-# CORS, since the PDF host doesn't send Access-Control-Allow-Origin for
-# sci-hub.ren's origin).
-_SAVE_BUTTON_RE = re.compile(r'button "([^"]*\b(?:save|download)\b[^"]*)" \[(e\d+)\]', re.IGNORECASE)
-_REF_INPUT_RE = re.compile(r'textbox "[^"]*reference[^"]*" \[(e\d+)\]', re.IGNORECASE)
-_OPEN_BUTTON_RE = re.compile(r'button "open"[^\n]*\[(e\d+)\]', re.IGNORECASE)
-
-
-async def _try_camofox(doi: str) -> bytes | None:
-    """The full-text acquisition source for download_paper: Camofox
-    stealth headless browser
-    (https://github.com/jo-inc/camofox-browser --
-    Vault/AI-Tools/camofox-browser-stealth-headless-browser-2026-08-16.md).
-
-    Drives the exact manual flow a human uses on sci-hub.ren: open the
-    site (or navigate straight to {mirror}/{doi}, which lands on the same
-    result page directly), click the page's own "save" button, then poll
-    Camofox's captured-downloads list for the resulting file. Tries each
-    configured Sci-Hub mirror (SCIHUB_MIRROR_URLS) in turn until one
-    produces a real PDF.
-
-    Field names verified against a real local clone's server.js/openapi.json
-    (external/camofox-browser, 2026-08-20) and against a live end-to-end run
-    against sci-hub.ren (2026-08-22, see session notes): POST /tabs body
-    {userId, sessionKey, url} -> {tabId, url}; GET /tabs/:id/snapshot ->
-    {snapshot}; POST /tabs/:id/{type,click,wait}; GET
-    /tabs/:id/downloads?userId=...&includeData=true -> {downloads: [{id,
-    mimeType, bytes, dataBase64, failure, ...}]}; DELETE /tabs/:id.
-
-    Returns the PDF bytes, or None if no configured mirror worked.
-    """
-    if not settings.camofox_api_url or not settings.scihub_mirror_urls:
-        return None
-
-    base = settings.camofox_api_url.rstrip("/")
-    headers = {"Authorization": f"Bearer {settings.camofox_access_key}"} if settings.camofox_access_key else {}
-    mirrors = [m.strip().rstrip("/") for m in settings.scihub_mirror_urls.split(",") if m.strip()]
-
-    async with httpx.AsyncClient(timeout=60.0, headers=headers) as client:
-        for mirror in mirrors:
-            pdf_bytes = await _camofox_try_mirror(client, base, doi, mirror)
-            if pdf_bytes is not None:
-                return pdf_bytes
-    return None
-
-
-_CAMOFOX_USER_ID = "ai-scientist-literature-agent"
-_DOWNLOAD_POLL_ATTEMPTS = 6
-_DOWNLOAD_POLL_INTERVAL_S = 1.0
-
-
-async def _camofox_try_mirror(client: httpx.AsyncClient, base: str, doi: str, mirror: str) -> bytes | None:
-    session_key = f"paper-{doi.replace('/', '_')}-{mirror.split('//')[-1].replace('.', '_')}"
-    tab_id: str | None = None
-    try:
-        create_resp = await client.post(
-            f"{base}/tabs",
-            json={"userId": _CAMOFOX_USER_ID, "sessionKey": session_key, "url": f"{mirror}/{doi}"},
-        )
-        create_resp.raise_for_status()
-        tab_id = create_resp.json()["tabId"]
-
-        pdf_bytes = await _camofox_click_save_and_capture(client, base, tab_id)
-        if pdf_bytes is None:
-            # Direct {mirror}/{doi} didn't render a result page with a
-            # save button -- fall back to the manual form flow (type the
-            # DOI into "enter your reference", click "open") and retry.
-            if await _camofox_use_reference_form(client, base, tab_id, doi):
-                pdf_bytes = await _camofox_click_save_and_capture(client, base, tab_id)
-        return pdf_bytes
-    except httpx.HTTPError:
-        return None
-    finally:
-        if tab_id is not None:
-            try:
-                await client.delete(f"{base}/tabs/{tab_id}", params={"userId": _CAMOFOX_USER_ID})
-            except httpx.HTTPError:
-                pass
-
-
-async def _camofox_click_save_and_capture(client: httpx.AsyncClient, base: str, tab_id: str) -> bytes | None:
-    snapshot_resp = await client.get(f"{base}/tabs/{tab_id}/snapshot", params={"userId": _CAMOFOX_USER_ID})
-    snapshot_resp.raise_for_status()
-    snapshot_text = snapshot_resp.json().get("snapshot", "")
-
-    match = _SAVE_BUTTON_RE.search(snapshot_text)
-    if match is None:
-        return None
-    save_ref = match.group(2)
-
-    await client.post(f"{base}/tabs/{tab_id}/click", json={"userId": _CAMOFOX_USER_ID, "ref": save_ref})
-
-    for _ in range(_DOWNLOAD_POLL_ATTEMPTS):
-        await asyncio.sleep(_DOWNLOAD_POLL_INTERVAL_S)
-        downloads_resp = await client.get(
-            f"{base}/tabs/{tab_id}/downloads", params={"userId": _CAMOFOX_USER_ID, "includeData": "true"}
-        )
-        downloads_resp.raise_for_status()
-        downloads = downloads_resp.json().get("downloads", [])
-        if not downloads:
-            continue
-        entry = downloads[-1]
-        if entry.get("failure"):
-            return None
-        data_b64 = entry.get("dataBase64")
-        if data_b64:
-            return base64.b64decode(data_b64)
-    return None
-
-
-async def _camofox_use_reference_form(client: httpx.AsyncClient, base: str, tab_id: str, doi: str) -> bool:
-    """Mirrors the manual sci-hub UI flow: type the DOI into the "enter
-    your reference" input, click "open". Used when navigating straight to
-    {mirror}/{doi} didn't land on a result page with a save button.
-    Returns whether the form was found and submitted.
-    """
-    snapshot_resp = await client.get(f"{base}/tabs/{tab_id}/snapshot", params={"userId": _CAMOFOX_USER_ID})
-    snapshot_resp.raise_for_status()
-    snapshot_text = snapshot_resp.json().get("snapshot", "")
-
-    input_match = _REF_INPUT_RE.search(snapshot_text)
-    open_match = _OPEN_BUTTON_RE.search(snapshot_text)
-    if input_match is None or open_match is None:
-        return False
-    input_ref, open_ref = input_match.group(1), open_match.group(1)
-
-    await client.post(
-        f"{base}/tabs/{tab_id}/type",
-        json={"userId": _CAMOFOX_USER_ID, "ref": input_ref, "text": f"https://doi.org/{doi}", "submit": False},
-    )
-    await client.post(f"{base}/tabs/{tab_id}/click", json={"userId": _CAMOFOX_USER_ID, "ref": open_ref})
-    await client.post(f"{base}/tabs/{tab_id}/wait", json={"userId": _CAMOFOX_USER_ID, "timeout": 3000})
-    return True
+def _doi_to_text_filename(doi: str) -> str:
+    """Open-access full text FireCrawl extracted from the publisher/repository page."""
+    return doi.replace("/", "_") + ".md"
 
 
 # Content-integrity check: live testing this session found a real case
@@ -691,7 +559,10 @@ async def _verify_pdf_content(pdf_path: Path, doi: str) -> tuple[bool, str]:
     false-positive mismatch -- this is a fraud/mistake detector, not a
     requirement every legitimate DOI can satisfy.
     """
-    text = await asyncio.to_thread(extract_pdf_text, pdf_path)
+    if pdf_path.suffix == ".pdf":
+        text = await asyncio.to_thread(extract_pdf_text, pdf_path)
+    else:  # markdown text FireCrawl extracted from an open-access page
+        text = pdf_path.read_text(encoding="utf-8", errors="replace")
     head = text[:_CONTENT_CHECK_HEAD_CHARS].lower()
 
     if doi.lower() in head:
@@ -738,15 +609,10 @@ async def _oa_url_for(doi: str) -> str | None:
 
 
 async def _try_direct_oa_download(doi: str) -> bytes | None:
-    """Reliability improvement over routing every DOI through Camofox:
-    OpenAlex already tells us, for real open-access papers, exactly where
-    the publisher/repository serves the PDF -- a plain httpx GET against
-    that URL is faster, has nothing to do with Sci-Hub or a stealth
-    browser, and keeps working even if Camofox itself is misconfigured or
-    not running at all (the exact failure mode Battle 11 hit). Only papers
-    that are genuinely NOT open access still need the Camofox/Sci-Hub path
-    below. Returns None (not an error) for anything that isn't a clean,
-    real PDF response -- the caller falls back to Camofox either way.
+    """OpenAlex already tells us, for real open-access papers, exactly where the publisher or
+    repository serves the PDF -- a plain httpx GET against that URL is the cheapest path. Returns
+    None (not an error) for anything that isn't a clean, real PDF response; download_paper then
+    has FireCrawl read the open-access page instead.
     """
     url = await _oa_url_for(doi)
     if not url:
@@ -763,70 +629,83 @@ async def _try_direct_oa_download(doi: str) -> bytes | None:
         return None
 
 
-async def _download_one(doi: str, out_dir: Path, sem: asyncio.Semaphore) -> str:
-    # Paper-selection dedup gate (Experiments plan): if this DOI's PDF is
-    # already on disk for the current experiment, don't re-hit Camofox for
-    # it -- a second, overlapping discover_papers call later in the same
-    # experiment shouldn't pay the same download cost twice.
-    out_path = out_dir / _doi_to_filename(doi)
-    if out_path.is_file():
-        return f"- DOI {doi}: already downloaded -> {out_path}"
+async def _try_oa_page_text(doi: str) -> str | None:
+    """Full text of an open-access paper whose OpenAlex URL is a landing page or a PDF the
+    direct download could not take: FireCrawl renders the page (or extracts the PDF) as
+    markdown. Returns None when the DOI has no open-access URL or the page holds no real
+    text; raises web_services.WebServiceError when FireCrawl itself fails."""
+    url = await _oa_url_for(doi)
+    if not url:
+        return None
+    try:
+        page = await web_services.scrape_url(url)
+    except web_services.UnsafeURLError:
+        return None
+    return page.markdown if len(page.markdown.strip()) > 1500 else None
 
-    # Isolated per-DOI rather than letting an unexpected exception
-    # propagate up into the batch's asyncio.gather -- a bug/edge-case on
-    # one DOI's Camofox call must not cancel every other DOI's in-flight
-    # download (bit us for real when Tier 3/Telegram was still in the
-    # waterfall: an unhandled RPCError on one DOI silently dropped an
-    # already-successful download for a different DOI in the same batch,
-    # since gather() re-raises on the first exception without waiting for
-    # the rest).
+
+async def _download_one(doi: str, out_dir: Path, sem: asyncio.Semaphore) -> str:
+    # Paper-selection dedup gate (Experiments plan): if this DOI's full text is already on disk
+    # for the current experiment, don't fetch it again -- a second, overlapping discover_papers
+    # call later in the same experiment shouldn't pay the same download cost twice.
+    out_path = out_dir / _doi_to_filename(doi)
+    text_path = out_dir / _doi_to_text_filename(doi)
+    for existing in (out_path, text_path):
+        if existing.is_file():
+            return f"- DOI {doi}: already downloaded -> {existing}"
+
+    # Isolated per-DOI rather than letting an unexpected exception propagate up into the batch's
+    # asyncio.gather -- a failure on one DOI must not cancel every other DOI's in-flight download
+    # (gather() re-raises on the first exception without waiting for the rest).
     try:
         pdf_bytes = await _try_direct_oa_download(doi)
-        source = "direct open-access download"
+        text = None
         if pdf_bytes is None:
             async with sem:
-                pdf_bytes = await _try_camofox(doi)
-                source = "Camofox"
+                text = await _try_oa_page_text(doi)
+    except web_services.WebServiceError as exc:
+        update_manifest_entry(doi, status="skipped")
+        return f"- DOI {doi}: could not be downloaded (FireCrawl error: {exc})."
     except Exception as exc:
         return f"- DOI {doi}: download failed with an unexpected error ({exc})."
 
-    if pdf_bytes is None:
+    if pdf_bytes is not None:
+        saved, source = out_path, "direct open-access PDF download"
+        saved.write_bytes(pdf_bytes)
+    elif text is not None:
+        saved, source = text_path, "FireCrawl (open-access page text, saved as markdown)"
+        saved.write_text(text, encoding="utf-8")
+    else:
         update_manifest_entry(doi, status="skipped")
-        camofox_configured = bool(settings.camofox_api_url and settings.scihub_mirror_urls)
-        reason = (
-            "Camofox failed to retrieve a PDF for this DOI (not found on any configured mirror)"
-            if camofox_configured
-            else "no direct open-access PDF was found, and Camofox is not configured "
-                 "(CAMOFOX_API_URL/SCIHUB_MIRROR_URLS) -- see README.md's full-text download section"
+        return (
+            f"- DOI {doi}: could not be downloaded (no open-access full text was found; paywalled papers "
+            "are not retrieved -- ask the researcher to upload the PDF with experiment_add_file, then use "
+            "read_ingested_content)."
         )
-        return f"- DOI {doi}: could not be downloaded ({reason})."
 
-    out_path.write_bytes(pdf_bytes)
-
-    verified, reason = await _verify_pdf_content(out_path, doi)
+    verified, reason = await _verify_pdf_content(saved, doi)
     update_manifest_entry(doi, status="downloaded", content_verified=verified, content_check=reason)
     if not verified:
         return (
-            f"- DOI {doi}: downloaded via {source} -> {out_path} -- "
+            f"- DOI {doi}: downloaded via {source} -> {saved} -- "
             f"⚠️ CONTENT MISMATCH WARNING: {reason}. Do not cite this file's "
             f"content for DOI {doi} without manually confirming it's correct."
         )
-    return f"- DOI {doi}: downloaded via {source} -> {out_path}"
+    return f"- DOI {doi}: downloaded via {source} -> {saved}"
 
 
 @tool(
     "download_paper",
     "Given a list of DOIs (from one or more discover_papers/"
     "check_scihub_availability calls -- pass every DOI collected across a "
-    "whole research query, not just one batch), download each paper's "
-    "full-text PDF via the Camofox stealth browser against configured "
-    "Sci-Hub mirrors (drives the real UI: paste the DOI, click open, "
-    "click the page's own save button, capture the resulting browser "
-    "download). Downloads run concurrently (bounded) so many papers don't "
-    "download one at a time. Saves each PDF into the current experiment's "
-    "own papers folder and returns each paper's path, or reports that it "
-    "could not be retrieved. Already-downloaded DOIs are skipped, not "
-    "re-fetched.",
+    "whole research query, not just one batch), retrieve each OPEN-ACCESS "
+    "paper's full text: a direct PDF download when OpenAlex has a PDF URL, "
+    "otherwise FireCrawl renders the open-access page or PDF into markdown. "
+    "Papers that are not open access are not retrieved -- say so and ask the "
+    "researcher to upload the PDF. Downloads run concurrently (bounded). "
+    "Saves each paper into the current experiment's own papers folder and "
+    "returns each path, or reports that it could not be retrieved. "
+    "Already-downloaded DOIs are skipped, not re-fetched.",
     {"dois": list},
 )
 async def download_paper(args: dict[str, Any]) -> dict[str, Any]:
@@ -943,7 +822,9 @@ async def read_paper(args: dict[str, Any]) -> dict[str, Any]:
 
     pdf_path = pdir / _doi_to_filename(doi)
     if not pdf_path.is_file():
-        return {"content": [{"type": "text", "text": f"No downloaded PDF found for DOI {doi} -- call download_paper first."}]}
+        pdf_path = pdir / _doi_to_text_filename(doi)  # FireCrawl-extracted open-access text
+    if not pdf_path.is_file():
+        return {"content": [{"type": "text", "text": f"No downloaded full text found for DOI {doi} -- call download_paper first."}]}
 
     # download_paper's content-integrity check (see _verify_pdf_content)
     # flagged this file as a possible mismatch -- refuse to extract
@@ -969,7 +850,10 @@ async def read_paper(args: dict[str, Any]) -> dict[str, Any]:
         cached = json.loads(finding_path.read_text())
         return {"content": [{"type": "text", "text": _format_findings_for_agent(doi, cached) + "\n(cached)"}]}
 
-    pdf_text = await asyncio.to_thread(extract_pdf_text, pdf_path)
+    if pdf_path.suffix == ".pdf":
+        pdf_text = await asyncio.to_thread(extract_pdf_text, pdf_path)
+    else:
+        pdf_text = pdf_path.read_text(encoding="utf-8", errors="replace")
     if not pdf_text.strip():
         return {"content": [{"type": "text", "text": f"PDF for DOI {doi} contained no extractable text (scanned image, not real text)."}]}
 

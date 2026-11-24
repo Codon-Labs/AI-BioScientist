@@ -1,12 +1,10 @@
 """Multi-stage research pipeline plan, ingestion stage: pulls real text out
 of any URL a researcher pastes into their message, mirroring how
-app/file_uploads.py handles an attached file. Deliberately generic-HTML-only
--- this module must NEVER call into app/tools/literature_discovery.py's
-download_paper or the Camofox browser session it drives, which is the one
-path in this codebase that can reach Sci-Hub. Keeping that reachability
-structurally absent here (not just policy) is what lets every stage that
-consumes ingested link content stay OA-only, per
-docs/19-research-publication-readiness.md's rule that anything feeding a
+app/file_uploads.py handles an attached file. Pages are read by FireCrawl
+(app/web_services.py) -- the platform's one scraper, which also reads PDFs
+-- and nothing here touches app/tools/literature_discovery.py's download
+path, so every stage that consumes ingested link content stays open-access-only,
+per docs/19-research-publication-readiness.md's rule that anything feeding a
 benchmark/publication path must be OA-only.
 """
 import hashlib
@@ -14,22 +12,21 @@ import logging
 import re
 from pathlib import Path
 
-import httpx
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app import web_services
 from app.models import Attachment
 
 logger = logging.getLogger(__name__)
 
 _URL_PATTERN = re.compile(r"https?://[^\s<>\"'()\[\]]+")
 _TRAILING_PUNCTUATION = ".,;:!?"
-_FETCH_TIMEOUT_SECONDS = 20
 
 
 def extract_urls(text: str) -> list[str]:
-    """Every http(s) URL in a raw Mattermost message, in the order they
+    """Every http(s) URL in a raw researcher message, in the order they
     appear, deduped. Deliberately simple regex over exact string matching --
-    Mattermost's own markdown/link-preview formatting is not something this
+    Markdown/link-preview formatting is not something this
     needs to parse, just the literal URL a researcher pasted."""
     seen: set[str] = set()
     urls = []
@@ -46,22 +43,16 @@ def extract_urls(text: str) -> list[str]:
 
 
 async def fetch_url_text(url: str) -> str | None:
-    """Real HTTP GET + trafilatura content extraction -- generic web only,
-    never a paper-mirror/Sci-Hub bypass. Returns None (never fabricates
-    content) if the fetch fails or trafilatura finds nothing extractable
-    (a login wall, a non-HTML response, a blocked request)."""
-    import trafilatura  # imported lazily, same reasoning as llm_backend's per-backend lazy imports
-
+    """The page's main content as markdown, via FireCrawl -- the only scraper; there is no direct
+    fetch. Returns None (never fabricates content) when the URL is not a public http(s) address,
+    FireCrawl cannot read it, or it holds nothing extractable (a login wall, an empty page)."""
     try:
-        async with httpx.AsyncClient(timeout=_FETCH_TIMEOUT_SECONDS, follow_redirects=True) as client:
-            resp = await client.get(url, headers={"User-Agent": "OpenBioLab-research-agent/1.0"})
-            resp.raise_for_status()
-    except httpx.HTTPError as exc:
+        page = await web_services.scrape_url(url)
+    except (web_services.WebServiceError, web_services.UnsafeURLError) as exc:
         logger.warning("Failed to fetch URL %s: %s", url, exc)
         return None
-
-    extracted = trafilatura.extract(resp.text, include_comments=False, include_tables=True)
-    return extracted.strip() if extracted else None
+    text = page.markdown.strip()
+    return text or None
 
 
 async def ingest_links(

@@ -76,7 +76,7 @@ async def run_landscape_scan(
     caller's `prior_stage_context` is persisted_run.response.body."""
     landscape_task = Task(
         org_id=agent.org_id, agent_id=agent.id, parent_task_id=main_task.id, experiment_id=experiment_id,
-        mattermost_thread_id=main_task.mattermost_thread_id, requested_by_user_id=main_task.requested_by_user_id,
+        client_ref=main_task.client_ref, requested_by_user_id=main_task.requested_by_user_id,
         stage="landscape_scan", raw_request=f"[landscape-scan] {user_message}", status="running",
     )
     db.add(landscape_task)

@@ -6,7 +6,7 @@ pattern as `cluster_profiler_enrichment`. Real amplicon-sequencing
 denoising: given a researcher's own uploaded raw FASTQ reads, infers
 real Amplicon Sequence Variants (ASVs) and their abundances -- the
 first of the file-upload-gated R-bridge tools, unblocked by the real
-Mattermost file-attachment pipeline (app/file_uploads.py).
+experiment file-upload pipeline (app/file_uploads.py).
 
 Requires a file the researcher actually uploaded (see
 `list_uploaded_files`) -- never accepts inline sequence data as a

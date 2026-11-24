@@ -41,7 +41,7 @@ async def record_prediction_outcome(
     """Record a real-world outcome (validated/contradicted/inconclusive)
     against a specific prior ToolCall -- e.g. "this docking prediction
     was later confirmed/refuted by a wet-lab assay." Never inferred or
-    guessed here: the caller (a researcher, via a Mattermost command or
+    guessed here: the caller (a researcher, via a Claude Code tool call or
     the API directly) is asserting a real-world fact this platform has
     no way to independently verify -- that assertion, and who made it,
     is exactly what gets recorded."""

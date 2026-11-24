@@ -191,9 +191,9 @@ async def test_check_scihub_availability_caps_at_fifty_dois():
     assert len(lines) <= 50
 
 
-async def test_direct_oa_download_fetches_real_pdf_bypassing_camofox(tmp_path):
+async def test_direct_oa_download_fetches_real_pdf_with_plain_http(tmp_path):
     # Reliability fix: an OA paper's PDF should download via a plain
-    # httpx GET, with no dependency on Camofox being configured or
+    # httpx GET, with no dependency on any web service being configured or
     # running at all. Uses a real, stable arXiv PDF URL as the "oa_url"
     # to avoid depending on OpenAlex (whose free-tier budget this test
     # session has already exhausted -- see docs/13-test-report.md) --

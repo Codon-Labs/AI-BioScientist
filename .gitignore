@@ -43,15 +43,11 @@ out/
 bin/
 *.exe
 
-# Mattermost server build/runtime artifacts (once vendored in Phase 0 of the build plan)
-mattermost-server/dist/
-mattermost-server/data/
-mattermost-server/logs/
-mattermost-server/config/config.json
+# The Obsidian vault the orchestrator writes into (docs/23-claude-code-obsidian.md): your notes, not code.
+/vault/
 
 # Databases & large data files (scoped to data/ and .duckdb specifically —
-# NOT a blanket *.sql, which would also hide tracked files like
-# mattermost-server/init-databases.sql)
+# NOT a blanket *.sql, which would also hide tracked SQL files)
 *.db
 *.sqlite
 *.sqlite3
@@ -83,7 +79,5 @@ logs/
 .codegraph
 
 # Local clones of external tools this repo integrates with but doesn't
-# vendor -- e.g. the Camofox stealth browser server that download_paper
-# (app/tools/literature_discovery.py) talks to over HTTP. Set it up
-# yourself per README.md; not part of this repo's own history.
+# vendor. Not part of this repo's own history.
 external/

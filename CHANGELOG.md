@@ -4,6 +4,37 @@ All notable changes to this project are logged here. Format loosely follows [Kee
 
 ## [Unreleased]
 
+### Claude Code + Obsidian replace Mattermost; OpenSERP + FireCrawl replace Camofox -- 2026-11-24 (`feat/claude-code-obsidian-kg`)
+
+See `docs/23-claude-code-obsidian.md`.
+
+**Removed**
+- Mattermost end to end: the webhook router, client, bootstrap script, `mattermost-server/`, the compose service, all
+  `MATTERMOST_*` settings, and the DB columns that only existed for it (migration `b5c6d7e8f9a0`, reversible, tested
+  against seeded data in both directions).
+- Camofox and the Sci-Hub browser path in `download_paper`, and the `CAMOFOX_*` / `SCIHUB_MIRROR_URLS` settings. The
+  platform no longer retrieves paywalled papers; full-text acquisition is open-access only. `check_scihub_availability`
+  still reports that a paper exists in the local index.
+
+**Added**
+- `app/routers/experiments.py`: the experiments API (start, ask, poll, add files, conclude, close, sync) plus
+  `/vault/*` and `/kg/*`, with an optional bearer token (`API_TOKEN`).
+- `claude_code/`: an MCP server (stdio) exposing those as Claude Code tools, `.mcp.json`, and an `experiment-loop` skill.
+- `app/obsidian.py` + `app/kg_export.py`: every turn, paper and knowledge-graph entity is written to an Obsidian vault as
+  linked notes; entities aggregate across experiments; `KG/graph.json` mirrors the graph. Re-syncing keeps whatever you
+  write below a note's generated block. `scripts/init_vault.py` creates a fresh vault.
+- `app/web_services.py` + `app/tools/web_services.py`: nine agent tools over OpenSERP (`web_search`, `web_image_search`,
+  `web_extract_fast`) and FireCrawl (`web_scrape` incl. PDFs, `web_scrape_many`, `web_map`, `web_crawl`,
+  `parse_uploaded_document`) and `web_services_status`. Every URL is checked against an SSRF guard; results are labelled
+  untrusted and carry `[web:URL]` citation tags.
+- `tests/conftest.py` disposes the DB pool between tests (it made later DB tests silently skip).
+
+**Changed**
+- Link ingestion reads pages through FireCrawl only. `download_paper` reads open-access pages through FireCrawl.
+- Agent turns write the vault *before* the task is marked completed, so a poller never sees a finished report without its note.
+- Dhruv's four literature-search commits (`feature/literature-search-recall`) merged into this branch's base.
+
+
 ### STATUS CHECKPOINT — 2026-08-30, session paused mid-verification (read this first)
 
 **Done and verified, safe to trust:**

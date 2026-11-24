@@ -1,6 +1,6 @@
 """Real test for app/methods_report.py -- no mocking, runs against a
 live Postgres (same skip-cleanly-if-unreachable pattern as
-test_mattermost_webhook_concurrency.py). Creates a real Experiment ->
+the old chat-webhook concurrency test). Creates a real Experiment ->
 Task -> ToolCall/Response/GroundingLink chain, generates the real
 Methods section, and asserts on its actual content, then cleans up."""
 import uuid
@@ -42,13 +42,11 @@ async def test_methods_section_lists_real_tool_calls_and_citations():
         pytest.skip(f"Orchestrator Postgres not reachable: {exc}")
     if org is None or agent is None:
         pytest.skip("No seeded Org/Agent row -- run scripts/seed_dev_data.py first.")
-
-    channel_id = f"test-methods-{uuid.uuid4()}"
     experiment_id = task_id = tool_source_id = tool_call_id = response_id = None
 
     async with async_session() as db:
         experiment = Experiment(
-            org_id=org.id, agent_id=agent.id, channel_id=channel_id,
+            org_id=org.id, agent_id=agent.id,
             name="Methods report test experiment", folder_path="/tmp/methods-test",
         )
         db.add(experiment)
@@ -57,7 +55,7 @@ async def test_methods_section_lists_real_tool_calls_and_citations():
 
         task = Task(
             org_id=org.id, agent_id=agent.id, experiment_id=experiment_id,
-            mattermost_thread_id=f"thread-{uuid.uuid4()}", requested_by_user_id="test-user",
+            client_ref=f"thread-{uuid.uuid4()}", requested_by_user_id="test-user",
             raw_request="What is known about EGFR?", status="completed",
         )
         db.add(task)

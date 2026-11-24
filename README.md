@@ -117,11 +117,11 @@ Every workflow below starts from a single chat message; the agent decides which 
 
 ## How it works
 
-1. You describe a research question or objective in a chat channel in [Mattermost](https://mattermost.com) (an open-source chat app, included in this project).
+1. You work from **Claude Code**. A small MCP server (`claude_code/`) gives it tools to start an experiment, ask the research agent a question, add data files, and read results back.
 2. The agent plans a methodology: which tools apply, and in what order.
-3. It executes that plan against real databases and calculations, not from memory.
+3. It executes that plan against real databases and calculations, not from memory. Web search goes through [OpenSERP](https://github.com/karust/openserp) and page reading through [FireCrawl](https://github.com/firecrawl/firecrawl), both self-hosted.
 4. It writes an answer and labels every claim in it: backed by a real result, its own reasoning, or something it couldn't verify.
-5. The full trail (which tools ran and what they returned) is saved and viewable, so any answer can be checked.
+5. Everything lands in an **Obsidian vault** as linked notes: one folder per experiment, one note per turn with its plan and citations, one note per paper, and one note per gene/compound/disease/... aggregated across experiments. Obsidian's graph view is the knowledge-graph browser. See `docs/23-claude-code-obsidian.md`.
 
 ## Why it's built this way
 
@@ -155,13 +155,17 @@ python3 -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().
 
 Keep a backup of `CREDENTIAL_VAULT_KEY` somewhere safe: if it's lost, any credentials you've stored can't be recovered.
 
-**2. Start everything**
+**2. Create the vault and start everything**
 
 ```bash
+python3 orchestrator/scripts/init_vault.py ~/Documents/OpenBioLab-Vault   # a fresh Obsidian vault
+# put OBSIDIAN_VAULT_PATH=/the/path/it/printed in .env, then:
 docker compose up -d
 ```
 
-This builds and starts the chat app, database, and the AI agent together. The first run takes a few minutes.
+This builds and starts the database and the AI agent. The first run takes a few minutes. Open the vault folder in Obsidian ("Open folder as vault").
+
+Web search and scraping use OpenSERP and FireCrawl over Tailscale (`OPENSERP_URL`, `FIRECRAWL_URL` in `.env`, defaulting to the Pi and the LOQ); nothing else to run.
 
 **3. Connect your Claude account**, pick one:
 
@@ -172,39 +176,27 @@ This builds and starts the chat app, database, and the AI agent together. The fi
   ```
   Your login is saved and won't be needed again unless you fully reset the project.
 
-**4. Set up the chat app**
+**4. Turn on the tools**
 
 ```bash
-python scripts/bootstrap_mattermost.py
+docker compose exec orchestrator python scripts/seed_dev_data.py
 ```
 
-This creates your admin account and prints a password (also saved to `.env`), plus a ready-to-run command for the next step: copy it exactly.
+**5. Connect Claude Code**
 
-**5. Turn on the tools**
+The repo ships a `.mcp.json`; open this folder in Claude Code and approve the `openbiolab` server (needs [`uv`](https://docs.astral.sh/uv/)). Then ask Claude Code to start an experiment, or use the `experiment-loop` skill in `claude_code/skills/` to run a multi-round investigation. If you set `API_TOKEN`, put the same value in `OPENBIOLAB_API_TOKEN` in `.mcp.json`.
 
-Run the command printed by the previous step, for example:
+**6. Start using it**
 
-```bash
-docker compose exec orchestrator python scripts/seed_dev_data.py --team-id <...> --bot-user-id <...> --bot-token <...> --grounding-log-channel-id <...>
-```
-
-**6. Restart once more** to apply the last setting:
-
-```bash
-docker compose up -d --force-recreate orchestrator
-```
-
-**7. Start using it**
-
-Go to `http://localhost:8065`, log in with the admin account from step 4, and message `@orchestrator` with any research question.
+In Claude Code: "start an experiment on whether X is druggable, then ask the agent what the clinical evidence says." Watch the notes and the graph appear in the vault.
 
 ### Optional
 
 - **Bulk local databases:** not required to get started. See `data/README.md` if you want to add a local literature/database corpus later; everything works fine without it.
 - **GPU support:** not required either. A couple of tools run faster with an NVIDIA GPU; see `docker-compose.gpu.yml` if you have one.
 - **Your own API keys for paid tools:** add them with `orchestrator/scripts/add_credential.py`. They're stored encrypted, never shared.
-- **Full paper downloads:** works out of the box for open-access papers. For paywalled papers, it uses a built-in browser tool and clearly labels the source of every download.
-- **Research sessions:** each investigation is automatically saved to its own folder and can be started, ended, or reviewed with the `/experiment` command. One-time setup instructions are in `docs/`.
+- **Full paper downloads:** open-access papers only: a direct PDF when one exists, otherwise FireCrawl reads the open-access page or PDF. Paywalled papers are not retrieved; upload the PDF to the experiment instead (`experiment_add_file`).
+- **Research sessions:** each investigation is saved to its own folder and its own vault notes, and is started, asked, concluded and closed through the `experiment_*` tools in Claude Code.
 
 If anything doesn't respond after setup, check the logs first:
 
@@ -220,7 +212,7 @@ New tools, new workflows, and bug reports are all welcome. `CONTRIBUTING.md` wal
 
 OpenBioLab connects existing open tools and databases together; it doesn't reimplement them. Every one of the 115 tool sources wired in today is credited below, organized by category to match how the codebase itself is organized (`orchestrator/app/tools/`).
 
-- **Platform:** [Claude Agent SDK](https://github.com/anthropics/claude-agent-sdk-python), [Mattermost](https://mattermost.com), [Camofox](https://github.com/jo-inc/camofox-browser), [LM Studio](https://lmstudio.ai) (optional), [Hugging Face](https://huggingface.co) (BYO-credential model hosting)
+- **Platform:** [Claude Agent SDK](https://github.com/anthropics/claude-agent-sdk-python), [Claude Code](https://claude.com/claude-code) over MCP, [Obsidian](https://obsidian.md), [OpenSERP](https://github.com/karust/openserp) (search), [FireCrawl](https://github.com/firecrawl/firecrawl) (scraping), [LM Studio](https://lmstudio.ai) (optional), [Hugging Face](https://huggingface.co) (BYO-credential model hosting)
 
 - **Literature & clinical/regulatory:** [PubMed](https://pubmed.ncbi.nlm.nih.gov)/[OpenAlex](https://openalex.org), [Europe PMC](https://europepmc.org), [Retraction Watch](https://retractionwatch.com), [ClinicalTrials.gov](https://clinicaltrials.gov), [DailyMed](https://dailymed.nlm.nih.gov), [openFDA](https://open.fda.gov), [ClinPGx](https://www.clinpgx.org) (formerly PharmGKB)
 

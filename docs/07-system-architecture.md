@@ -1,3 +1,7 @@
+> **Superseded in part (2026-11-24).** Mattermost is no longer the interface and Camofox is gone: Claude Code drives the
+> orchestrator through an MCP server, results are written to an Obsidian vault, and web search/scraping use OpenSERP and
+> FireCrawl. Read `docs/23-claude-code-obsidian.md` first; the sections below that mention Mattermost are historical.
+
 # System Architecture
 
 ## Architecture pivot (2026-08-15) — read this first

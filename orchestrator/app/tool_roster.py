@@ -84,6 +84,7 @@ from app.tools.lightdock_docking import build_lightdock_docking_mcp_server
 from app.tools.literature_discovery import build_literature_discovery_mcp_server
 from app.tools.mhcflurry_binding import build_mhcflurry_binding_mcp_server
 from app.tools.memory_recall import build_memory_recall_mcp_server
+from app.tools.web_services import WEB_ALLOWED_TOOLS, build_web_mcp_server
 from app.tools.minimap2_align import build_minimap2_mcp_server
 from app.tools.mokapot_rescoring import build_mokapot_rescoring_mcp_server
 from app.tools.msa import build_msa_mcp_server
@@ -526,6 +527,9 @@ TOOL_BUILDERS = {
         "memory_recall", build_memory_recall_mcp_server,
         ["mcp__memory_recall__recall_prior_findings"],
     ),
+    # Web search (OpenSERP) + scraping (FireCrawl) -- replaced the Camofox browser.
+    # app/web_services.py, docs/23-claude-code-obsidian.md.
+    "web": ("web", build_web_mcp_server, WEB_ALLOWED_TOOLS),
 }
 
 

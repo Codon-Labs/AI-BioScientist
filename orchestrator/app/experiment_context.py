@@ -33,9 +33,8 @@ def findings_dir() -> Path | None:
 
 def uploads_dir() -> Path | None:
     """Where real researcher-uploaded files for the current experiment
-    live (a Mattermost message's file attachments, downloaded by
-    app/routers/mattermost_webhook.py before the agent run starts --
-    see app/file_uploads.py). Same contextvar-based pattern as
+    live (files added to the experiment through the experiments API,
+    stored by app/file_uploads.py before the agent run starts). Same contextvar-based pattern as
     papers_dir()/findings_dir() above."""
     exp_dir = current_experiment_dir.get()
     return (exp_dir / "uploads") if exp_dir is not None else None

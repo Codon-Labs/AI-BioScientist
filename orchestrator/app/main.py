@@ -6,7 +6,7 @@ from fastapi import FastAPI
 
 from app.db import async_session
 from app.reference_data import refresh_all_reference_data
-from app.routers import mattermost_webhook, prediction_outcomes, reference_data, reports
+from app.routers import experiments, prediction_outcomes, reference_data, reports
 
 logger = logging.getLogger(__name__)
 
@@ -37,12 +37,12 @@ async def lifespan(_app: FastAPI):
 
 app = FastAPI(
     title="OpenBioLab Orchestrator",
-    description="Routes Mattermost messages to Claude Code/Codex agents; enforces grounding on every response.",
+    description="Runs Claude Code/Codex research agents on behalf of Claude Code; enforces grounding on every response and writes results to an Obsidian vault.",
     version="0.1.0",
     lifespan=lifespan,
 )
 
-app.include_router(mattermost_webhook.router)
+app.include_router(experiments.router)
 app.include_router(reports.router)
 app.include_router(prediction_outcomes.router)
 app.include_router(reference_data.router)
