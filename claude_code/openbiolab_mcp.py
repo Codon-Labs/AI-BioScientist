@@ -177,6 +177,64 @@ async def kg_graph(kind: str = "") -> str:
     return "\n".join(out)
 
 
+def _fmt_md(j: dict) -> str:
+    lines = [f"MD job {j['id']}: {j['status']}" + (f" (stage: {j['stage']})" if j.get("stage") else "") + (f" -- {j['label']}" if j.get("label") else "")]
+    p = j.get("progress")
+    if p:
+        lines.append(f"progress {p['fraction']:.0%} (step {p['step']:,}/{p['total_steps']:,})"
+                     + (f", {p['ns_per_day']} ns/day" if p.get("ns_per_day") else "")
+                     + (f", ~{p['seconds_remaining'] // 60}m{p['seconds_remaining'] % 60:02d}s left" if p.get("seconds_remaining") is not None else ""))
+    if j.get("error"):
+        lines.append(f"error: {j['error']}")
+    if j.get("log_tail"):
+        lines += ["log tail:", j["log_tail"]]
+    s = j.get("summary")
+    if s:
+        a = s["analysis"]
+        lines += [f"{s['protein_residues']} residues, {s['atoms']:,} atoms, {s['params']['steps'] * s['params']['dt_fs'] / 1e6:g} ns on {s['platform']} "
+                  f"({s['ns_per_day']} ns/day)",
+                  f"CA RMSD (A): final {a['ca_rmsd_A']['final']}, mean {a['ca_rmsd_A']['mean']}, max {a['ca_rmsd_A']['max']}",
+                  f"Rg (A): {a['radius_of_gyration_A']['mean']} +/- {a['radius_of_gyration_A']['std']}",
+                  "most flexible: " + ", ".join(f"{r['resname']}{r['resseq']} {r['rmsf_A']}" for r in a["most_flexible_residues"][:6])]
+        if s.get("removed_heterogens"):
+            lines.append(f"removed before simulating (apo run): {', '.join(s['removed_heterogens'])}")
+    return "\n".join(lines)
+
+
+@mcp.tool()
+async def md_submit(pdb_id: str = "", pdb_path: str = "", simulation_ns: float = 1.0, temperature_k: float = 300.0,
+                    ph: float = 7.0, label: str = "") -> str:
+    """Run an explicit-solvent molecular dynamics simulation of a protein on the LOQ's GPU (OpenMM, amber14,
+    TIP3P, PME). Give pdb_id (RCSB, e.g. '1UBQ') OR pdb_path (a local PDB file). simulation_ns defaults to 1 (max
+    100). Ligands and crystal waters are removed (apo protein). Returns a job id immediately; poll with md_status."""
+    data = {"simulation_ns": simulation_ns, "temperature_k": temperature_k, "ph": ph, "label": label, "pdb_id": pdb_id}
+    files = None
+    if pdb_path:
+        p = Path(pdb_path).expanduser()
+        if not p.is_file():
+            return f"No such file: {p}"
+        files = {"pdb": (p.name, p.read_bytes())}
+    job = await _call("POST", "/md/jobs", data=data, files=files, timeout=120.0)
+    return f"Submitted. MD job {job['id']} is {job['status']}. Check it with md_status."
+
+
+@mcp.tool()
+async def md_status(job_id: str = "") -> str:
+    """Progress and results of an MD job (CA RMSD, radius of gyration, most flexible residues). With no job_id,
+    lists recent jobs."""
+    if not job_id:
+        jobs = await _call("GET", "/md/jobs")
+        return "\n".join(f"{j['id']}  {j['status']}  {j.get('label', '')}  ({j['simulated_ns']:g} ns)" for j in jobs[:15]) or "No MD jobs yet."
+    return _fmt_md(await _call("GET", f"/md/jobs/{job_id}"))
+
+
+@mcp.tool()
+async def md_cancel(job_id: str) -> str:
+    """Cancel a queued or running MD job."""
+    j = await _call("POST", f"/md/jobs/{job_id}/cancel")
+    return f"Job {j['id']} is now {j['status']}."
+
+
 if __name__ == "__main__":
     print(f"openbiolab MCP -> {API_URL}", file=sys.stderr)
     mcp.run()

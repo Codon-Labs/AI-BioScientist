@@ -4,6 +4,16 @@ All notable changes to this project are logged here. Format loosely follows [Kee
 
 ## [Unreleased]
 
+### GPU molecular dynamics on the LOQ -- 2026-11-25 (`feat/loq-md-simulations`)
+
+See `docs/24-md-on-loq.md`.
+
+- `md_service/`: job service for the LOQ (FastAPI, bound to the tailnet, bearer token required, persistent queue, one GPU job at a
+  time) and `runner.py` (OpenMM CUDA: PDBFixer -> amber14 -> solvate -> minimize -> equilibrate -> production -> MDTraj RMSD / Rg / RMSF).
+- Verified on the real LOQ GPU (1UBQ, ~306 ns/day, 16k atoms); see docs/24-md-on-loq.md.
+- Agent tools `md_submit`, `md_status`, `md_fetch_results`, `md_cancel`; `/md/*` routes and `md_*` Claude Code tools. The service token never leaves the orchestrator.
+- Scope: apo protein (ligands and crystal waters removed, and reported). No silent CPU fallback.
+
 ### Claude Code + Obsidian replace Mattermost; OpenSERP + FireCrawl replace Camofox -- 2026-11-24 (`feat/claude-code-obsidian-kg`)
 
 See `docs/23-claude-code-obsidian.md`.

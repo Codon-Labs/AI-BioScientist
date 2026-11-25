@@ -52,6 +52,8 @@ KNOWN_TOOL_SOURCES = {
     "pubmed": ("literature", "free_public", "in-process:app.tools.pubmed", False, False),
     # OpenSERP search + FireCrawl scraping (app/tools/web_services.py); replaced Camofox.
     "web": ("web", "free_public", "in-process:app.tools.web_services", False, False),
+    # GPU molecular dynamics on the LOQ (md_service/).
+    "md": ("simulation", "free_public", "in-process:app.tools.md_simulation", False, False),
     "chembl": ("drug_discovery", "free_public", "in-process:app.tools.chembl", False, False),
     # docs/17-remaining-tools-wiring-plan.md Phase 1, Cheminformatics
     # cluster -- real SMILES -> 3D conformer generation (RDKit isomer

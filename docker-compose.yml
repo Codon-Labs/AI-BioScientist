@@ -48,6 +48,10 @@ services:
       OPENSERP_URL: ${OPENSERP_URL:-http://100.65.71.66:7000}
       FIRECRAWL_URL: ${FIRECRAWL_URL:-http://100.73.241.74:3002}
       FIRECRAWL_API_KEY: ${FIRECRAWL_API_KEY:-}
+      # GPU molecular dynamics: the MD job service on the LOQ (md_service/), over Tailscale. The token
+      # is the one generated into ~/md-service/.env on the LOQ.
+      MD_SERVICE_URL: ${MD_SERVICE_URL:-http://100.73.241.74:8765}
+      MD_SERVICE_TOKEN: ${MD_SERVICE_TOKEN:-}
       OPENALEX_API_KEY: ${OPENALEX_API_KEY:-}
       # Two mutually exclusive ways to authenticate the `claude` CLI (app/claude_runner.py):
       #  (a) API key: set ANTHROPIC_API_KEY.

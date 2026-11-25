@@ -6,7 +6,7 @@ from fastapi import FastAPI
 
 from app.db import async_session
 from app.reference_data import refresh_all_reference_data
-from app.routers import experiments, prediction_outcomes, reference_data, reports
+from app.routers import experiments, md, prediction_outcomes, reference_data, reports
 
 logger = logging.getLogger(__name__)
 
@@ -43,6 +43,7 @@ app = FastAPI(
 )
 
 app.include_router(experiments.router)
+app.include_router(md.router)
 app.include_router(reports.router)
 app.include_router(prediction_outcomes.router)
 app.include_router(reference_data.router)

@@ -50,6 +50,10 @@ class Settings(BaseSettings):
     firecrawl_url: str = "http://100.73.241.74:3002"
     # Only if the FireCrawl instance enforces auth (sent as `Authorization: Bearer`).
     firecrawl_api_key: str = ""
+    # Molecular dynamics on the LOQ's GPU (md_service/, app/md_client.py). The service listens on the
+    # LOQ's tailnet address and requires this token.
+    md_service_url: str = "http://100.73.241.74:8765"
+    md_service_token: str = ""
     web_request_timeout_s: float = 90.0  # OpenSERP answers in 5-15 s; FireCrawl renders a real browser page
     # Where downloaded PDFs are saved, one file per DOI. Used only as the
     # fallback when no Experiment is in scope (app/experiment_context.py) --
