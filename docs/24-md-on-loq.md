@@ -43,7 +43,7 @@ The agent can do the same inside an experiment (`md_submit` accepts `pdb_id` or 
 * `md_service/tests` (21): parameter bounds, queue order (never two jobs on the GPU), cancel kills the process group, restart marks running jobs failed,
   file access confined to the job folder, auth on every route.
 * `orchestrator/tests/test_md_tools.py` (13): client, tools, routes with the service mocked.
-* A real run on the LOQ's GPU (2026-11-25, RTX 3050 6 GB, OpenMM 8.4 / CUDA): ubiquitin (PDB 1UBQ, 16,265 atoms solvated), 5 ps
+* A real run on the LOQ's GPU (2026-11-25, RTX 3050 6 GB, OpenMM 8.4 / CUDA): ubiquitin (PDB 1UBQ, 16,265 atoms solvated), 10 ps
   equilibration + 50 ps production, submitted from the Mac through `orchestrator/app/md_client.py` over Tailscale. Finished in ~32 s
   wall-clock at ~306 ns/day; temperature held at ~300 K, box volume stable, CA-RMSD 0.76 A final (mean 0.71 A), RMSF per residue
   produced. Also verified live: results download, path-escape refusal, cancel mid-run (GPU freed), job history surviving a service
