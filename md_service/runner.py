@@ -9,6 +9,12 @@ Reads <job_dir>/job.json (params) and input.pdb. Writes, into the same folder:
 Pipeline: PDBFixer (missing atoms, hydrogens at the requested pH; heterogens and waters are
 removed in this version) -> amber14 + TIP3P/TIP4P-Ew, PME -> solvate + neutralize -> minimize ->
 equilibrate -> production on the GPU. Fails loudly rather than falling back to another platform.
+
+Resuming: a CheckpointReporter writes checkpoint.chk during production. If the job manager restarts a
+job that already has one, this script rebuilds the *same* system from the saved system_solvated.pdb
+(re-solvating would place waters differently and the checkpoint would not load), loads the checkpoint,
+skips minimisation and equilibration, and runs only the steps that are left. The trajectory and the
+progress CSV are appended to, so a resumed run produces one continuous record.
 """
 import json
 import sys
@@ -45,73 +51,115 @@ def run(job_dir: Path) -> None:
     props = {"Precision": "mixed"} if p.platform == "CUDA" else {}
     summary["platform"] = p.platform
 
-    # ---- prepare
-    write_progress(job_dir, "preparing")
-    fixer = PDBFixer(str(job_dir / "input.pdb"))
-    fixer.findMissingResidues()
-    fixer.missingResidues = {}          # never model missing loops: that would invent structure
-    fixer.findNonstandardResidues()
-    fixer.replaceNonstandardResidues()
-    from pdbfixer.pdbfixer import dnaResidues, proteinResidues, rnaResidues
-    standard = set(proteinResidues) | set(dnaResidues) | set(rnaResidues)
-    het = sorted({r.name for r in fixer.topology.residues() if r.name not in standard and r.name not in ("HOH", "WAT")})
-    fixer.removeHeterogens(keepWater=False)
-    fixer.findMissingAtoms()
-    fixer.addMissingAtoms()
-    fixer.addMissingHydrogens(p.ph)
-    n_res = fixer.topology.getNumResidues()
-    summary["protein_residues"] = n_res
-    summary["removed_heterogens"] = het
+    ckpt = job_dir / "checkpoint.chk"
+    solvated = job_dir / "system_solvated.pdb"
+    resuming = ckpt.is_file() and solvated.is_file()
+
+    if resuming:
+        # Rebuild the identical system from the solvated snapshot: addSolvent() is not seeded, so
+        # re-solvating would give a different atom count and the checkpoint would refuse to load.
+        write_progress(job_dir, "resuming")
+        pdb = app.PDBFile(str(solvated))
+        topology, positions = pdb.topology, pdb.positions
+        n_atoms = topology.getNumAtoms()
+        summary["atoms"] = n_atoms
+        summary["protein_residues"] = sum(1 for r in topology.residues() if r.name not in ("HOH", "WAT", "NA", "CL"))
+        prev = job_dir / "summary.json"
+        if prev.is_file():
+            try:
+                summary["removed_heterogens"] = json.loads(prev.read_text()).get("removed_heterogens", [])
+            except json.JSONDecodeError:
+                pass
+    else:
+        # ---- prepare
+        write_progress(job_dir, "preparing")
+        fixer = PDBFixer(str(job_dir / "input.pdb"))
+        fixer.findMissingResidues()
+        fixer.missingResidues = {}          # never model missing loops: that would invent structure
+        fixer.findNonstandardResidues()
+        fixer.replaceNonstandardResidues()
+        from pdbfixer.pdbfixer import dnaResidues, proteinResidues, rnaResidues
+        standard = set(proteinResidues) | set(dnaResidues) | set(rnaResidues)
+        het = sorted({r.name for r in fixer.topology.residues() if r.name not in standard and r.name not in ("HOH", "WAT")})
+        fixer.removeHeterogens(keepWater=False)
+        fixer.findMissingAtoms()
+        fixer.addMissingAtoms()
+        fixer.addMissingHydrogens(p.ph)
+        n_res = fixer.topology.getNumResidues()
+        summary["protein_residues"] = n_res
+        summary["removed_heterogens"] = het
+
+        ff = app.ForceField("amber14-all.xml", f"amber14/{p.water_model}.xml")
+        modeller = app.Modeller(fixer.topology, fixer.positions)
+        modeller.addSolvent(ff, model=p.water_model, padding=p.padding_nm * u.nanometer,
+                            ionicStrength=p.ionic_strength_m * u.molar, neutralize=True)
+        n_atoms = modeller.topology.getNumAtoms()
+        summary["atoms"] = n_atoms
+        if n_atoms > MAX_ATOMS:
+            raise RuntimeError(f"solvated system has {n_atoms} atoms, above the {MAX_ATOMS} limit for this GPU; reduce padding_nm")
+        topology, positions = modeller.topology, modeller.positions
 
     ff = app.ForceField("amber14-all.xml", f"amber14/{p.water_model}.xml")
-    modeller = app.Modeller(fixer.topology, fixer.positions)
-    modeller.addSolvent(ff, model=p.water_model, padding=p.padding_nm * u.nanometer,
-                        ionicStrength=p.ionic_strength_m * u.molar, neutralize=True)
-    n_atoms = modeller.topology.getNumAtoms()
-    summary["atoms"] = n_atoms
-    if n_atoms > MAX_ATOMS:
-        raise RuntimeError(f"solvated system has {n_atoms} atoms, above the {MAX_ATOMS} limit for this GPU; reduce padding_nm")
-
     system = ff.createSystem(
-        modeller.topology, nonbondedMethod=app.PME, nonbondedCutoff=1.0 * u.nanometer, constraints=app.HBonds,
+        topology, nonbondedMethod=app.PME, nonbondedCutoff=1.0 * u.nanometer, constraints=app.HBonds,
         hydrogenMass=(1.5 * u.amu) if p.dt_fs > 2.0 else None,
     )
     system.addForce(mm.MonteCarloBarostat(p.pressure_bar * u.bar, p.temperature_k * u.kelvin, 25))
     integrator = mm.LangevinMiddleIntegrator(p.temperature_k * u.kelvin, 1.0 / u.picosecond, p.dt_fs * u.femtosecond)
     if p.seed is not None:
         integrator.setRandomNumberSeed(p.seed)
-    sim = app.Simulation(modeller.topology, system, integrator, platform, props)
-    sim.context.setPositions(modeller.positions)
+    sim = app.Simulation(topology, system, integrator, platform, props)
+    sim.context.setPositions(positions)
 
-    with open(job_dir / "system_solvated.pdb", "w") as f:
-        app.PDBFile.writeFile(modeller.topology, modeller.positions, f)
     water_names = {"HOH", "WAT", "NA", "CL", "Na+", "Cl-"}
-    keep = [a.index for a in modeller.topology.atoms() if a.residue.name not in water_names]
-    sub = md.load(str(job_dir / "system_solvated.pdb")).atom_slice(keep)
-    sub.save_pdb(str(job_dir / "protein.pdb"))
+    keep = [a.index for a in topology.atoms() if a.residue.name not in water_names]
+    total_steps = p.equilibration_steps + p.steps          # the global step the run has to reach
 
-    # ---- minimize + equilibrate
-    write_progress(job_dir, "minimizing", atoms=n_atoms)
-    sim.minimizeEnergy(maxIterations=5000)
-    sim.context.setVelocitiesToTemperature(p.temperature_k * u.kelvin, p.seed or 0)
-    if p.equilibration_steps:
-        write_progress(job_dir, "equilibrating", steps=p.equilibration_steps)
-        sim.step(p.equilibration_steps)
+    if resuming:
+        sim.loadCheckpoint(str(ckpt))
+        done = int(getattr(sim, "currentStep", 0) or sim.context.getStepCount())
+        summary["resumed_from_step"] = done
+        write_progress(job_dir, "resuming", done_steps=done, total_steps=total_steps)
+    else:
+        with open(job_dir / "system_solvated.pdb", "w") as f:
+            app.PDBFile.writeFile(topology, positions, f)
+        sub = md.load(str(job_dir / "system_solvated.pdb")).atom_slice(keep)
+        sub.save_pdb(str(job_dir / "protein.pdb"))
+
+        # ---- minimize + equilibrate
+        write_progress(job_dir, "minimizing", atoms=n_atoms)
+        sim.minimizeEnergy(maxIterations=5000)
+        sim.context.setVelocitiesToTemperature(p.temperature_k * u.kelvin, p.seed or 0)
+        if p.equilibration_steps:
+            write_progress(job_dir, "equilibrating", steps=p.equilibration_steps)
+            sim.step(p.equilibration_steps)
+        done = p.equilibration_steps
 
     # ---- production
     interval = p.frame_interval()
-    sim.reporters.append(app.DCDReporter(str(job_dir / "trajectory.dcd"), interval, atomSubset=keep))
-    sim.reporters.append(app.StateDataReporter(
-        str(job_dir / "progress.csv"), max(1000, interval), step=True, time=True, potentialEnergy=True,
-        temperature=True, volume=True, speed=True, totalSteps=p.steps, remainingTime=True, separator=","))
-    sim.reporters.append(app.CheckpointReporter(str(job_dir / "checkpoint.chk"), max(10_000, interval * 10)))
-    write_progress(job_dir, "production", steps=p.steps, frame_interval=interval)
-    t0 = time.time()
-    sim.step(p.steps)
-    wall = time.time() - t0
-    sim.saveState(str(job_dir / "final_state.xml"))
-    summary["wall_seconds"] = round(wall, 1)
-    summary["ns_per_day"] = round(p.simulated_ns / wall * 86400, 1) if wall > 0 else None
+    remaining = max(0, total_steps - done)
+    if remaining:
+        sim.reporters.append(app.DCDReporter(str(job_dir / "trajectory.dcd"), interval,
+                                             append=resuming and (job_dir / "trajectory.dcd").is_file(),
+                                             atomSubset=keep))
+        csv_out = open(job_dir / "progress.csv", "a") if resuming else str(job_dir / "progress.csv")
+        sim.reporters.append(app.StateDataReporter(
+            csv_out, max(1000, interval), step=True, time=True, potentialEnergy=True,
+            temperature=True, volume=True, speed=True, totalSteps=total_steps, remainingTime=True, separator=","))
+        sim.reporters.append(app.CheckpointReporter(str(job_dir / "checkpoint.chk"), max(10_000, interval * 10)))
+        write_progress(job_dir, "production", steps=remaining, total_steps=total_steps, frame_interval=interval)
+        t0 = time.time()
+        sim.step(remaining)
+        wall = time.time() - t0
+        sim.saveState(str(job_dir / "final_state.xml"))
+        summary["wall_seconds"] = round(wall, 1)
+        ns_done = remaining * p.dt_fs / 1e6
+        summary["ns_per_day"] = round(ns_done / wall * 86400, 1) if wall > 0 else None
+    else:
+        # the checkpoint already reached the end: nothing left to integrate, go straight to analysis
+        summary["wall_seconds"] = 0.0
+        summary["ns_per_day"] = None
+    summary["resumed"] = bool(resuming)
 
     # ---- analysis
     write_progress(job_dir, "analyzing")

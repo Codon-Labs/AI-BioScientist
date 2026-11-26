@@ -29,6 +29,11 @@ services:
       retries: 10
 
   orchestrator:
+    # Pinned to amd64 deliberately. A plain `docker compose build` on an Apple Silicon Mac builds
+    # arm64 and fails: fpocket (and others in the bioinformatics stack) have no working aarch64
+    # build. Emulation costs roughly 2x on CPU-bound work, measured on an M4 -- cheaper than losing
+    # the tools. Remove this line only if every tool in the Dockerfile has gained an arm64 build.
+    platform: linux/amd64
     build: ./orchestrator
     container_name: openbiolab-orchestrator
     restart: unless-stopped

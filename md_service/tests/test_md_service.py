@@ -144,6 +144,106 @@ async def test_delete_only_after_finish_and_restart_marks_running_as_failed(tmp_
     await m2.stop()
 
 
+# ---------------------------------------------------------------- resume after an outage
+
+async def _dead_running_job(tmp_path, *, checkpoint: bool, resumes: int = 0):
+    """A job folder left exactly as a killed service would leave it: status `running`."""
+    m = JobManager(tmp_path / "jobs", python=sys.executable, runner=HERE / "fake_runner.py")
+    await m.start()
+    job = m.submit(PDB_OK.replace("OK", "SLOW").encode(), SimulationParams())
+    await _wait(m, job["id"], {"running"})
+    for proc in list(m._procs.values()):
+        m._kill(proc)
+    m._worker.cancel()
+    m._update(job["id"], status="running", resumes=resumes, resume_step=0)
+    if checkpoint:
+        (tmp_path / "jobs" / job["id"] / "checkpoint.chk").write_bytes(b"fake checkpoint")
+    return job["id"]
+
+
+async def test_a_job_with_a_checkpoint_is_requeued_not_failed(tmp_path):
+    jid = await _dead_running_job(tmp_path, checkpoint=True)
+    m2 = JobManager(tmp_path / "jobs", python=sys.executable, runner=HERE / "fake_runner.py")
+    await m2.start()
+    d = m2.describe(jid)
+    assert d["status"] in ("queued", "running", "completed"), d   # back on the queue, not failed
+    assert d["resumes"] == 1
+    assert d["error"] is None
+    await m2.stop()
+
+
+async def test_a_job_without_a_checkpoint_still_fails(tmp_path):
+    jid = await _dead_running_job(tmp_path, checkpoint=False)
+    m2 = JobManager(tmp_path / "jobs", python=sys.executable, runner=HERE / "fake_runner.py")
+    await m2.start()
+    d = m2.describe(jid)
+    assert d["status"] == "failed" and "no checkpoint" in d["error"]
+    await m2.stop()
+
+
+async def test_a_job_that_keeps_dying_is_given_up_on(tmp_path):
+    """Only resumes that make no progress count: a job stuck at the same step is a loop."""
+    from jobs import MAX_RESUMES
+    jid = await _dead_running_job(tmp_path, checkpoint=True, resumes=MAX_RESUMES)
+    m2 = JobManager(tmp_path / "jobs", python=sys.executable, runner=HERE / "fake_runner.py")
+    await m2.start()
+    d = m2.describe(jid)
+    assert d["status"] == "failed" and "without getting past step" in d["error"]
+    await m2.stop()
+
+
+def test_progress_survives_a_torn_line_and_a_repeated_header(tmp_path):
+    """A resumed run appends to progress.csv, and a killed process can leave half a line."""
+    p = tmp_path / "progress.csv"
+    header = '#"Step","Time (ps)","Speed (ns/day)"'
+    p.write_text(f"{header}\n1000,2.0,300.0\n{header}\n2000,4.0,290.0\n3000,6.0")
+    row = JobManager._last_csv_row(p)
+    assert row is not None and row['#"Step"'] == "2000"      # short last line and the header are skipped
+    assert JobManager._last_csv_row(tmp_path / "missing.csv") is None
+
+
+async def test_a_runner_killed_by_a_signal_is_resumed_not_failed(tmp_path):
+    """The real shutdown path: systemd SIGTERMs the cgroup, so the runner dies while we watch."""
+    m = JobManager(tmp_path / "jobs", python=sys.executable, runner=HERE / "fake_runner.py")
+    await m.start()
+    job = m.submit(PDB_OK.replace("OK", "SLOW").encode(), SimulationParams())
+    await _wait(m, job["id"], {"running"})
+    (tmp_path / "jobs" / job["id"] / "checkpoint.chk").write_bytes(b"fake checkpoint")
+    for proc in list(m._procs.values()):
+        m._kill(proc)                       # SIGTERM, exactly as systemd would
+    end = time.time() + 15
+    while time.time() < end and m.describe(job["id"])["resumes"] == 0:
+        await asyncio.sleep(0.1)
+    d = m.describe(job["id"])
+    assert d["resumes"] == 1, d              # requeued for another go, not written off
+    assert d["status"] != "failed", d
+    await m.stop()
+
+
+async def test_progress_since_the_last_interruption_clears_the_resume_count(tmp_path):
+    """A long job interrupted many times must not be written off while it keeps advancing."""
+    from jobs import MAX_RESUMES
+    m = JobManager(tmp_path / "jobs", python=sys.executable, runner=HERE / "fake_runner.py")
+    await m.start()
+    job = m.submit(PDB_OK.replace("OK", "SLOW").encode(), SimulationParams())
+    jid = job["id"]
+    await _wait(m, jid, {"running"})
+    for proc in list(m._procs.values()):
+        m._kill(proc)
+    m._worker.cancel()
+    d = tmp_path / "jobs" / jid
+    (d / "checkpoint.chk").write_bytes(b"fake checkpoint")
+    # at the cap, but the simulation has moved well past where it was stuck
+    m._update(jid, status="running", resumes=MAX_RESUMES, resume_step=10_000)
+    (d / "progress.csv").write_text('#"Step","Time (ps)"\n40000,80.0\n')
+    m2 = JobManager(tmp_path / "jobs", python=sys.executable, runner=HERE / "fake_runner.py")
+    await m2.start()
+    got = m2.describe(jid)
+    assert got["status"] != "failed", got     # progress resets the count
+    assert got["resumes"] == 1, got
+    await m2.stop()
+
+
 # ---------------------------------------------------------------- HTTP API
 
 @pytest.fixture

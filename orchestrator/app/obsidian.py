@@ -27,6 +27,8 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
+import subprocess
 import tempfile
 import unicodedata
 from dataclasses import dataclass, field
@@ -42,6 +44,35 @@ KNOWN_KINDS = ("gene", "protein", "compound", "disease", "pathway", "organism", 
 
 
 # ---------------------------------------------------------------- paths / links
+
+def commit_snapshot(root: "str | Path", message: str) -> str:
+    """Commit whatever the agent just wrote into the vault, if the vault is a git repo.
+
+    The vault is the only copy of the knowledge graph and it is rewritten by an agent, so the two
+    questions after a bad run are "what changed" and "put it back". A commit per sync answers both.
+
+    Quiet by contract: a vault without git, a missing git binary or a failed commit must never break
+    a finished agent run, so every path returns a string and nothing raises. Bind-mounted vaults are
+    owned by a different uid inside the container, hence the explicit safe.directory.
+    """
+    root = Path(root)
+    if not (root / ".git").is_dir():
+        return "not a git repo, nothing recorded"
+    git = shutil.which("git")
+    if not git:
+        return "git is not installed in this environment"
+    base = [git, "-c", f"safe.directory={root}", "-c", "user.name=openbiolab",
+            "-c", "user.email=openbiolab@localhost", "-C", str(root)]
+    try:
+        subprocess.run([*base, "add", "-A"], check=True, capture_output=True, timeout=120)
+        if not subprocess.run([*base, "diff", "--cached", "--quiet"], capture_output=True, timeout=60).returncode:
+            return "no change since the last snapshot"
+        subprocess.run([*base, "commit", "-q", "-m", message[:200]], check=True, capture_output=True, timeout=120)
+        rev = subprocess.run([*base, "rev-parse", "--short", "HEAD"], capture_output=True, text=True, timeout=60)
+        return f"committed {rev.stdout.strip()}"
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError) as exc:
+        return f"snapshot failed, vault contents are untouched: {type(exc).__name__}"
+
 
 def slugify(text: str, max_len: int = 60) -> str:
     """Filesystem- and wikilink-safe slug. Keeps unicode letters transliterated

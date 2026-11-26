@@ -22,7 +22,9 @@ from pathlib import Path
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app import kg_export
+import asyncio
+
+from app import kg_export, obsidian
 from app.config import settings
 from app.db import async_session
 from app.experiment_context import current_experiment_dir
@@ -89,10 +91,18 @@ async def sync_vault(experiment_id) -> kg_export.SyncResult | None:
         async with async_session() as db:
             result = await kg_export.sync_experiment(db, vault, experiment_id)
             await db.commit()
-            return result
     except Exception:  # noqa: BLE001
         logger.exception("Vault sync failed for experiment %s", experiment_id)
         return None
+    # Snapshot after the notes are on disk, never before: a commit that claims work the sync did not
+    # finish would be worse than no commit. Runs in a thread because git blocks.
+    try:
+        note = await asyncio.to_thread(
+            obsidian.commit_snapshot, vault.root, f"experiment {experiment_id}: vault sync")
+        logger.info("Vault snapshot for %s: %s", experiment_id, note)
+    except Exception:  # noqa: BLE001 -- a snapshot problem must not lose a finished agent run
+        logger.exception("Vault snapshot failed for experiment %s", experiment_id)
+    return result
 
 
 async def add_files(db: AsyncSession, experiment: Experiment, files: list[tuple[str, bytes]]) -> list[dict]:
