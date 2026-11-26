@@ -55,6 +55,7 @@ class Settings(BaseSettings):
     md_service_url: str = "http://100.73.241.74:8765"
     md_service_token: str = ""
     web_request_timeout_s: float = 90.0  # OpenSERP answers in 5-15 s; FireCrawl renders a real browser page
+    web_connect_timeout_s: float = 5.0   # a machine that is up answers a TCP connect in well under a second
     # Where downloaded PDFs are saved, one file per DOI. Used only as the
     # fallback when no Experiment is in scope (app/experiment_context.py) --
     # e.g. standalone tool calls outside a live agent run. A real agent run

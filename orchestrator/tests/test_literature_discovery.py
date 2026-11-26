@@ -219,3 +219,22 @@ async def test_direct_oa_download_returns_none_when_no_oa_url_cached(tmp_path):
     finally:
         current_experiment_dir.reset(token)
     assert pdf_bytes is None
+
+
+async def test_a_missing_sci_hub_index_degrades_instead_of_discarding_the_open_access_answers(monkeypatch, tmp_path):
+    """The index is optional bulk data. Its absence used to raise, so one paywalled DOI in a batch
+    threw away every OpenAlex answer already collected. Now the OA DOI is still reported, and the
+    paywalled one says plainly that it could not be checked rather than claiming it was not found."""
+    from app.config import settings
+    from app.tools import literature_discovery as lit
+
+    monkeypatch.setattr(settings, "scihub_doi_index_path", str(tmp_path / "does-not-exist.txt"))
+
+    async def fake_oa(dois):
+        return {"10.1/open": {"is_oa": True, "oa_status": "gold", "oa_url": "https://example.org/open.pdf"}}
+    monkeypatch.setattr(lit, "_openalex_oa_batch", fake_oa)
+
+    text = await text_of(await check_scihub_availability.handler({"dois": ["10.1/open", "10.2/paywalled"]}))
+    assert "10.1/open: open access (gold)" in text, "the OA answer must survive"
+    assert "could not be checked" in text, "a missing index must be reported as unchecked"
+    assert "not found in the Sci-Hub archive" not in text, "and must not be reported as checked-and-absent"

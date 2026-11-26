@@ -138,8 +138,34 @@ async def assert_public_url(url: str) -> str:
 
 # ---------------------------------------------------------------- shared HTTP plumbing
 
+# A machine that is switched off gives no reply at all, so with one 90 s timeout every call against a
+# dead host blocked for the full 90 s, and download_paper issues many calls. Connecting is cheap and
+# either works within seconds or not at all, so it gets its own short limit; reading a rendered page
+# keeps the long one. After a connect failure the service is also remembered as down for a short
+# while, so a batch does not pay the wait once per item.
+_DOWN_FOR_S = 30.0
+_down_until: dict[str, float] = {}
+
+
 def _client() -> httpx.AsyncClient:
-    return httpx.AsyncClient(timeout=settings.web_request_timeout_s)
+    return httpx.AsyncClient(timeout=httpx.Timeout(
+        settings.web_request_timeout_s, connect=settings.web_connect_timeout_s))
+
+
+def _guard(service: str, url: str) -> None:
+    """Fail at once, with the reason, if this service failed to connect a moment ago."""
+    wait = _down_until.get(service, 0.0) - time.monotonic()
+    if wait > 0:
+        raise WebServiceError(
+            f"{service} is unreachable at {url}: it failed to connect moments ago, so this call was not "
+            f"attempted (it will be tried again in {int(wait) + 1}s). If it stays down, check the machine "
+            f"is awake and on the tailnet: `sh scripts/health.sh`")
+
+
+def _unreachable(service: str, url: str, exc: Exception) -> WebServiceError:
+    if isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout)):
+        _down_until[service] = time.monotonic() + _DOWN_FOR_S
+    return WebServiceError(f"{service} unreachable at {url}: {type(exc).__name__}: {exc}")
 
 
 async def _json(resp: httpx.Response, who: str):
@@ -154,10 +180,12 @@ def _fc_headers() -> dict:
 
 
 def _openserp(path: str) -> str:
+    _guard("OpenSERP", settings.openserp_url)
     return f"{settings.openserp_url.rstrip('/')}{path}"
 
 
 def _firecrawl(path: str) -> str:
+    _guard("FireCrawl", settings.firecrawl_url)
     return f"{settings.firecrawl_url.rstrip('/')}{path}"
 
 
@@ -194,7 +222,7 @@ async def search_web(
             try:
                 resp = await client.get(_openserp("/mega/search"), params=params)
             except httpx.HTTPError as exc:
-                raise WebServiceError(f"OpenSERP unreachable at {settings.openserp_url}: {type(exc).__name__}: {exc}") from None
+                raise _unreachable("OpenSERP", settings.openserp_url, exc) from None
             data = await _json(resp, "OpenSERP")
             if resp.status_code != 502 or attempt == 2:
                 break
@@ -240,7 +268,7 @@ async def search_images(query: str, limit: int = 10) -> list[ImageHit]:
         try:
             resp = await client.get(_openserp("/mega/image"), params={"text": query, "limit": max(1, min(int(limit), 30))})
         except httpx.HTTPError as exc:
-            raise WebServiceError(f"OpenSERP unreachable at {settings.openserp_url}: {type(exc).__name__}: {exc}") from None
+            raise _unreachable("OpenSERP", settings.openserp_url, exc) from None
         data = await _json(resp, "OpenSERP")
     if resp.status_code != 200 or "results" not in data:
         raise WebServiceError(f"OpenSERP image search failed (HTTP {resp.status_code}): {data.get('message') or data.get('error')}")
@@ -264,7 +292,7 @@ async def extract_fast(urls: list[str]) -> list[dict]:
         try:
             resp = await client.post(_openserp("/extract/batch"), json={"urls": safe})
         except httpx.HTTPError as exc:
-            raise WebServiceError(f"OpenSERP unreachable at {settings.openserp_url}: {type(exc).__name__}: {exc}") from None
+            raise _unreachable("OpenSERP", settings.openserp_url, exc) from None
         data = await _json(resp, "OpenSERP")
     if resp.status_code != 200 or not isinstance(data, list):
         raise WebServiceError(f"OpenSERP extract failed (HTTP {resp.status_code}): {str(data)[:200]}")
@@ -283,7 +311,7 @@ async def openserp_status() -> dict:
             engines = await client.get(_openserp("/mega/engines"))
             cb = await client.get(_openserp("/stats/cb"))
         except httpx.HTTPError as exc:
-            raise WebServiceError(f"OpenSERP unreachable at {settings.openserp_url}: {type(exc).__name__}: {exc}") from None
+            raise _unreachable("OpenSERP", settings.openserp_url, exc) from None
     return {"ready": ready.status_code == 200,
             "engines": [e.get("name") for e in (engines.json().get("engines") or [])],
             "circuit_breakers": [{"engine": c.get("engine"), "state": c.get("state")} for c in (cb.json().get("circuit_breakers") or [])]}
@@ -305,7 +333,7 @@ async def _fc_post(client: httpx.AsyncClient, path: str, **kwargs) -> dict:
     try:
         resp = await client.post(_firecrawl(path), headers=_fc_headers(), **kwargs)
     except httpx.HTTPError as exc:
-        raise WebServiceError(f"FireCrawl unreachable at {settings.firecrawl_url}: {type(exc).__name__}: {exc}") from None
+        raise _unreachable("FireCrawl", settings.firecrawl_url, exc) from None
     data = await _json(resp, "FireCrawl")
     if resp.status_code not in (200, 201, 202) or not data.get("success", True):
         raise WebServiceError(f"FireCrawl {path} failed (HTTP {resp.status_code}): {data.get('error') or data}")
@@ -316,7 +344,7 @@ async def _fc_get(client: httpx.AsyncClient, path: str) -> dict:
     try:
         resp = await client.get(_firecrawl(path), headers=_fc_headers())
     except httpx.HTTPError as exc:
-        raise WebServiceError(f"FireCrawl unreachable at {settings.firecrawl_url}: {type(exc).__name__}: {exc}") from None
+        raise _unreachable("FireCrawl", settings.firecrawl_url, exc) from None
     data = await _json(resp, "FireCrawl")
     if resp.status_code != 200 or not data.get("success", True):
         raise WebServiceError(f"FireCrawl {path} failed (HTTP {resp.status_code}): {data.get('error') or data}")
@@ -426,7 +454,7 @@ async def parse_document(path: Path) -> ScrapeResult:
                 _firecrawl("/v2/parse"), headers=_fc_headers(),
                 files={"file": (path.name, data)}, data={"options": '{"formats":["markdown"]}'})
         except httpx.HTTPError as exc:
-            raise WebServiceError(f"FireCrawl unreachable at {settings.firecrawl_url}: {type(exc).__name__}: {exc}") from None
+            raise _unreachable("FireCrawl", settings.firecrawl_url, exc) from None
         body = await _json(resp, "FireCrawl")
     if resp.status_code != 200 or not body.get("success"):
         raise WebServiceError(f"FireCrawl could not parse {path.name} (HTTP {resp.status_code}): {body.get('error') or body}")

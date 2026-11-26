@@ -10,6 +10,14 @@ from app import web_services as web
 from app.config import settings
 
 
+@pytest.fixture(autouse=True)
+def _forget_down_services():
+    """A connect failure now marks the service down for 30 s; that state must not leak between tests."""
+    web._down_until.clear()
+    yield
+    web._down_until.clear()
+
+
 def _mock(monkeypatch, handler):
     """Route every httpx client the module creates through `handler`."""
     monkeypatch.setattr(web, "_client", lambda: httpx.AsyncClient(transport=httpx.MockTransport(handler), timeout=5))
@@ -300,3 +308,52 @@ def test_every_tool_is_registered_with_a_matching_allowlist():
     assert len(tools.WEB_TOOLS) == 9
     assert set(tools.WEB_ALLOWED_TOOLS) == {f"mcp__web__{t.name}" for t in tools.WEB_TOOLS}
     assert tools.build_web_mcp_server() is not None
+
+
+# ---------------------------------------------------------------- a machine that is switched off
+
+async def test_a_dead_host_is_given_up_on_quickly_and_not_asked_again(monkeypatch):
+    """The LOQ going to sleep used to cost a full 90 s timeout per call, and download_paper makes many.
+    A refused connection stands in for the dead host: nothing listens on port 1."""
+    import time
+    monkeypatch.setattr(settings, "firecrawl_url", "http://127.0.0.1:1")
+
+    t0 = time.monotonic()
+    with pytest.raises(web.WebServiceError, match="unreachable"):
+        await web.scrape_url("https://93.184.216.34/page")
+    first = time.monotonic() - t0
+    assert first < 5, f"a dead host must be detected in seconds, took {first:.1f}s"
+
+    # the second call must not even try: it is refused locally, with a reason that names the fix
+    t1 = time.monotonic()
+    with pytest.raises(web.WebServiceError, match="not attempted") as refused:
+        await web.scrape_url("https://93.184.216.34/other")
+    assert "health.sh" in str(refused.value)           # the error tells the reader what to run
+    assert time.monotonic() - t1 < 0.5
+
+
+async def test_the_down_state_expires_so_a_recovered_host_is_used_again(monkeypatch):
+    import time
+    monkeypatch.setattr(settings, "firecrawl_url", "http://127.0.0.1:1")
+    with pytest.raises(web.WebServiceError):
+        await web.scrape_url("https://93.184.216.34/page")
+    web._down_until["FireCrawl"] = time.monotonic() - 1          # the 30 s have passed
+    with pytest.raises(web.WebServiceError, match="unreachable at") as exc:
+        await web.scrape_url("https://93.184.216.34/page")
+    assert "not attempted" not in str(exc.value), "after expiry the call must be attempted again"
+
+
+async def test_one_service_being_down_does_not_block_the_other(monkeypatch):
+    """Search is on the Pi and scraping on the LOQ. The LOQ being off must not stop search working."""
+    monkeypatch.setattr(settings, "firecrawl_url", "http://127.0.0.1:1")
+    with pytest.raises(web.WebServiceError):
+        await web.scrape_url("https://93.184.216.34/page")
+    _mock(monkeypatch, lambda req: _json({"results": [], "clusters": [], "meta": {}}))
+    hits = await web.search_web("anything")
+    assert hits.hits == []
+
+
+def test_the_connect_limit_is_short_and_the_read_limit_is_not():
+    t = web._client().timeout
+    assert t.connect == settings.web_connect_timeout_s <= 10
+    assert t.read == settings.web_request_timeout_s >= 60

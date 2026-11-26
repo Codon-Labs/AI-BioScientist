@@ -442,10 +442,17 @@ async def _openalex_oa_batch(dois: list[str]) -> dict[str, dict]:
     return {_strip_doi_prefix(r.get("doi") or ""): (r.get("open_access") or {}) for r in results}
 
 
-async def _grep_scihub_index(dois: list[str]) -> set[str]:
+async def _grep_scihub_index(dois: list[str]) -> set[str] | None:
+    """DOIs present in the local archive index, or None when there is no index to ask.
+
+    The index is optional bulk data (data/README.md: no tool may hard-fail on its absence). It used to
+    raise, which threw away the OpenAlex answers check_scihub_availability had already collected and
+    made the whole call fail on the first paywalled DOI. None means "could not check", which is
+    different from an empty set, "checked and not there", and the caller says which.
+    """
     index_path = Path(settings.scihub_doi_index_path)
     if not index_path.is_file():
-        raise RuntimeError(f"Sci-Hub DOI index not found at {index_path} -- check SCIHUB_DOI_INDEX_PATH.")
+        return None
 
     result = await asyncio.to_thread(_run_grep, dois, index_path)
     # grep exits 1 (not an error here) when none of the patterns match.
@@ -476,6 +483,7 @@ async def check_scihub_availability(args: dict[str, Any]) -> dict[str, Any]:
     oa_by_doi = await _openalex_oa_batch(dois)
     still_unknown = [d for d in dois if not (oa_by_doi.get(d) or {}).get("is_oa")]
     found = await _grep_scihub_index(still_unknown) if still_unknown else set()
+    index_missing = found is None
 
     lines = []
     for doi in dois:
@@ -484,6 +492,12 @@ async def check_scihub_availability(args: dict[str, Any]) -> dict[str, Any]:
             lines.append(
                 f"- DOI {doi}: open access ({oa.get('oa_status')}) -- {oa.get('oa_url')} "
                 "(prefer this over Sci-Hub)"
+            )
+        elif index_missing:
+            lines.append(
+                f"- DOI {doi}: not open access. The local Sci-Hub archive index is not installed on this "
+                "machine, so whether it exists there could not be checked. This platform does not retrieve "
+                "paywalled papers anyway -- ask the researcher to upload the PDF"
             )
         elif doi in found:
             lines.append(
