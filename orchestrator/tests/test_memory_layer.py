@@ -45,8 +45,7 @@ class _Seeded:
     async def __aenter__(self):
         async with async_session() as db:
             experiment = Experiment(
-                org_id=self.org_id, agent_id=self.agent_id, channel_id=f"test-memory-{uuid.uuid4()}",
-                name="Memory layer test", folder_path="/tmp/memory-test",
+                org_id=self.org_id, agent_id=self.agent_id, name="Memory layer test", folder_path="/tmp/memory-test",
             )
             db.add(experiment)
             await db.flush()
@@ -54,7 +53,7 @@ class _Seeded:
 
             task = Task(
                 org_id=self.org_id, agent_id=self.agent_id, experiment_id=self.experiment_id,
-                mattermost_thread_id=f"thread-{uuid.uuid4()}", requested_by_user_id="test-user",
+                client_ref=f"thread-{uuid.uuid4()}", requested_by_user_id="test-user",
                 raw_request="[landscape-scan] EGFR", status="completed", stage="landscape_scan",
             )
             db.add(task)

@@ -360,7 +360,7 @@ RUN curl -fsSL https://ftp.ncbi.nlm.nih.gov/blast/executables/igblast/release/LA
 #
 # The remaining R-bridge tools (docs/17 Phase 3, file-upload-gated:
 # dada2, Seurat, SoupX, Monocle3, InferCNV, Giotto, tximport, sleuth --
-# unblocked by app/file_uploads.py's real Mattermost file-attachment
+# unblocked by app/file_uploads.py's real experiment file-upload
 # pipeline) add: libhdf5-dev (hdf5r/rhdf5, for reading CellRanger .h5
 # and Kallisto abundance.h5 files -- confirmed real dependency, not
 # guessed) and libgdal-dev/libgeos-dev/libproj-dev/libudunits2-dev

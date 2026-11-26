@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "openbiolab": {
+      "command": "uv",
+      "args": ["run", "--project", "claude_code", "python", "claude_code/openbiolab_mcp.py"],
+      "env": {
+        "OPENBIOLAB_API_URL": "http://127.0.0.1:8000",
+        "OPENBIOLAB_API_TOKEN": ""
+      }
+    }
+  }
+}

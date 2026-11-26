@@ -1,0 +1,18 @@
+# systemd *user* unit. Install on the LOQ:
+#   mkdir -p ~/.config/systemd/user && cp openbiolab-md.service ~/.config/systemd/user/
+#   systemctl --user daemon-reload && systemctl --user enable --now openbiolab-md
+# To keep it running when nobody is logged in:  sudo loginctl enable-linger $USER
+[Unit]
+Description=OpenBioLab MD job service (OpenMM on the GPU)
+After=network-online.target tailscaled.service
+
+[Service]
+WorkingDirectory=%h/md-service/app
+EnvironmentFile=%h/md-service/.env
+# Bound to the tailnet address only -- never the LAN or the internet. The token in .env is also required.
+ExecStart=%h/miniforge3/envs/md/bin/uvicorn app:app --host ${MD_BIND_HOST} --port 8765
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=default.target

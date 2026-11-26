@@ -12,7 +12,7 @@ memory for the duration of the encrypt call.
 
 Usage:
   .venv/bin/python scripts/add_credential.py \\
-    --team-id <mattermost_team_id> --tool-source huggingface \\
+    --org-slug <org_slug> --tool-source huggingface \\
     --value <the-api-key> --added-by <your-name-or-email>
 """
 import argparse
@@ -29,11 +29,11 @@ from app.models import Credential, Org, ToolSource  # noqa: E402
 from app.vault import encrypt  # noqa: E402
 
 
-async def main(team_id: str, tool_source_name: str, value: str, added_by: str) -> None:
+async def main(org_slug: str, tool_source_name: str, value: str, added_by: str) -> None:
     async with async_session() as db:
-        org = (await db.execute(select(Org).where(Org.mattermost_team_id == team_id))).scalar_one_or_none()
+        org = (await db.execute(select(Org).where(Org.slug == org_slug))).scalar_one_or_none()
         if org is None:
-            print(f"No org found for mattermost_team_id={team_id!r} -- run seed_dev_data.py first.")
+            print(f"No org found for slug={org_slug!r} -- run seed_dev_data.py first.")
             return
 
         tool_source = (
@@ -67,9 +67,9 @@ async def main(team_id: str, tool_source_name: str, value: str, added_by: str) -
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("--team-id", required=True)
+    parser.add_argument("--org-slug", required=True)
     parser.add_argument("--tool-source", required=True, help="ToolSource.name this credential is for")
     parser.add_argument("--value", required=True, help="The plaintext credential value (API key/token)")
     parser.add_argument("--added-by", required=True)
     args = parser.parse_args()
-    asyncio.run(main(args.team_id, args.tool_source, args.value, args.added_by))
+    asyncio.run(main(args.org_slug, args.tool_source, args.value, args.added_by))

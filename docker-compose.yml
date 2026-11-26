@@ -1,198 +1,90 @@
-# Local-first dev stack (docs/07-system-architecture.md "Deployment topology (MVP)").
-# One Postgres instance, two databases (mattermost + orchestrator) -- resolves the
-# open question in docs/02-prd.md Section 8 in favor of one running Postgres process,
-# while keeping each service's schema fully isolated (Mattermost owns its own
-# migrations and expects a dedicated database, not a shared schema).
+# Local-first stack (docs/07-system-architecture.md "Deployment topology", updated by
+# docs/23-claude-code-obsidian.md): Postgres + the orchestrator. That is all.
+#
+#   * The interface is Claude Code (MCP server in claude_code/), not a chat server.
+#   * Results land in an Obsidian vault, mounted at /vault.
+#   * Web search is OpenSERP and web scraping is FireCrawl: self-hosted services that already
+#     run on the tailnet (OpenSERP on the Pi, FireCrawl on the LOQ) -- nothing to run here.
+#     Mattermost and Camofox are gone.
 
 services:
   postgres:
-    # Swapped from postgres:16-alpine for the cross-experiment Memory
-    # layer's embedding column (multi-stage research pipeline plan section
-    # 3, migration a4b5c6d7e8f9) -- same Postgres 16 major version and data
-    # layout, just with the pgvector extension compiled in. No pg16-alpine
-    # variant is published for this image (confirmed live -- only
-    # Debian-based tags exist), so this is Debian-based, not Alpine;
-    # existing data in the pg_data volume is unaffected either way.
+    # pgvector for the cross-experiment Memory layer's embedding column (migration a4b5c6d7e8f9).
+    # Debian-based (no pg16-alpine variant is published for this image).
     image: pgvector/pgvector:pg16
     container_name: openbiolab-postgres
     restart: unless-stopped
     environment:
       POSTGRES_USER: aiscientist
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-dev_only_change_me}
-      POSTGRES_DB: postgres
+      POSTGRES_DB: orchestrator
     ports:
       - "127.0.0.1:5432:5432"
     volumes:
       - pg_data:/var/lib/postgresql/data
-      - ./mattermost-server/init-databases.sql:/docker-entrypoint-initdb.d/init-databases.sql:ro
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U aiscientist"]
+      test: ["CMD-SHELL", "pg_isready -U aiscientist -d orchestrator"]
       interval: 5s
       timeout: 5s
       retries: 10
 
-  mattermost:
-    image: mattermost/mattermost-team-edition:9.11
-    container_name: openbiolab-mattermost
-    restart: unless-stopped
-    depends_on:
-      postgres:
-        condition: service_healthy
-    environment:
-      MM_SQLSETTINGS_DRIVERNAME: postgres
-      MM_SQLSETTINGS_DATASOURCE: "postgres://aiscientist:${POSTGRES_PASSWORD:-dev_only_change_me}@postgres:5432/mattermost?sslmode=disable"
-      MM_SERVICESETTINGS_SITEURL: "http://localhost:8065"
-      MM_SERVICESETTINGS_ENABLEBOTACCOUNTCREATION: "true"
-      MM_SERVICESETTINGS_ENABLEOAUTHSERVICEPROVIDER: "true"
-      MM_PLUGINSETTINGS_ENABLEUPLOADS: "true"
-      # Outgoing Webhooks call the orchestrator at its internal Docker DNS
-      # name ("orchestrator", the containerized default -- see the
-      # orchestrator service below). "host.docker.internal" is also trusted
-      # for the alternative host-run workflow: running the orchestrator
-      # directly on the host venv instead of in this container, so it
-      # inherits a `claude` CLI you're already logged into on your own
-      # machine (no ANTHROPIC_API_KEY, no `docker compose exec ... claude
-      # login` step -- exactly what a subscription-login dev session looks
-      # like day to day). Mattermost otherwise blocks both as private-network
-      # addresses (a real SSRF protection, not a bug) -- explicitly trust
-      # both so either workflow works without edits here.
-      MM_SERVICESETTINGS_ALLOWEDUNTRUSTEDINTERNALCONNECTIONS: "orchestrator,host.docker.internal"
-    ports:
-      - "127.0.0.1:8065:8065"
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
-    volumes:
-      - mm_data:/mattermost/data
-      - mm_logs:/mattermost/logs
-      - mm_config:/mattermost/config
-      - mm_plugins:/mattermost/plugins
-
-  # Real gap found by battle-testing every pipeline with hard questions:
-  # literature_discovery.py's read_paper/download_paper (full-text paper
-  # extraction) silently degrade to "could not be downloaded" for every
-  # DOI without this -- it needs a real headless-browser service to fetch
-  # PDFs. Previously this only worked if a developer had *also* manually
-  # cloned the separate, gitignored external/camofox-browser project on
-  # their own machine -- meaning it silently didn't work for anyone else
-  # who just cloned this repo. Referencing the project's own published
-  # image (built from the same source, see
-  # https://github.com/jo-inc/camofox-browser) instead of a local build
-  # context makes this a required, always-on service that works
-  # out of the box for any user, with no separate clone/setup step.
-  camofox:
-    image: ghcr.io/jo-inc/camofox-browser:latest
-    container_name: openbiolab-camofox
-    restart: unless-stopped
-    ports:
-      - "127.0.0.1:9377:9377"
-    volumes:
-      # The image runs as root ($HOME=/root); its persistence plugin
-      # (session cookies/profiles across restarts) defaults to
-      # ~/.camofox/{cookies,uploads,profiles,traces} -- confirmed by
-      # reading lib/config.js in the image's own source, not guessed.
-      - camofox_data:/root/.camofox
-
   orchestrator:
+    # Pinned to amd64 deliberately. A plain `docker compose build` on an Apple Silicon Mac builds
+    # arm64 and fails: fpocket (and others in the bioinformatics stack) have no working aarch64
+    # build. Emulation costs roughly 2x on CPU-bound work, measured on an M4 -- cheaper than losing
+    # the tools. Remove this line only if every tool in the Dockerfile has gained an arm64 build.
+    platform: linux/amd64
     build: ./orchestrator
     container_name: openbiolab-orchestrator
     restart: unless-stopped
     depends_on:
       postgres:
         condition: service_healthy
-      camofox:
-        condition: service_started
     environment:
       ORCHESTRATOR_DB_URL: "postgresql+asyncpg://aiscientist:${POSTGRES_PASSWORD:-dev_only_change_me}@postgres:5432/orchestrator"
-      MATTERMOST_URL: "http://mattermost:8065"
-      MATTERMOST_WEBHOOK_SECRET: ${MATTERMOST_WEBHOOK_SECRET:-}
-      # Real security gap found during the from-scratch clean-clone
-      # verification pass: mattermost_webhook.py's own auth check for this
-      # endpoint (mattermost_experiment_command) is "if a secret is
-      # configured, verify it -- if not, skip the check entirely" (same
-      # pattern MATTERMOST_WEBHOOK_SECRET above already uses). That's a
-      # reasonable local-dev default, but this var was never listed here at
-      # all, so no matter what a user set in .env, the /experiment slash
-      # command endpoint's auth was silently a no-op in every real
-      # docker-compose deployment -- anyone who found the orchestrator's
-      # /webhooks/mattermost/experiment URL could call it with any token
-      # (or none) and have it accepted as if it came from the real
-      # Mattermost instance.
-      MATTERMOST_EXPERIMENT_COMMAND_SECRET: ${MATTERMOST_EXPERIMENT_COMMAND_SECRET:-}
-      # Container-network hostname, not localhost -- same class of mistake
-      # already fixed twice this session for Mattermost's webhook/slash-
-      # command URLs. Overridable via .env for anyone running Camofox
-      # elsewhere (e.g. a separately-hosted instance).
-      CAMOFOX_API_URL: ${CAMOFOX_API_URL:-http://camofox:9377}
-      CAMOFOX_ACCESS_KEY: ${CAMOFOX_ACCESS_KEY:-}
-      # Real bug found live: literature_discovery.py's _try_camofox()
-      # requires *both* CAMOFOX_API_URL and SCIHUB_MIRROR_URLS to be set
-      # or it silently no-ops (returns None, surfaced to the user as a
-      # generic "Camofox failed" message with no indication it never
-      # actually tried). This var was in .env but was never passed
-      # through to the container at all -- Camofox itself could be
-      # perfectly healthy and every download would still silently fail.
-      SCIHUB_MIRROR_URLS: ${SCIHUB_MIRROR_URLS:-}
+      # Shared secret for the experiments API (Authorization: Bearer ...). The port below is only
+      # published on 127.0.0.1, but set this before exposing it any further. The MCP server in
+      # claude_code/ sends it as OPENBIOLAB_API_TOKEN.
+      API_TOKEN: ${API_TOKEN:-}
+      # Obsidian vault the agent writes into (experiments, turns, papers, knowledge graph).
+      VAULT_PATH: /vault
+      # Self-hosted search (OpenSERP, on the Pi) and scraping (FireCrawl, on the LOQ), reached over
+      # Tailscale. Containers reach the tailnet through the host, so Tailscale must be up on it.
+      OPENSERP_URL: ${OPENSERP_URL:-http://100.65.71.66:7000}
+      FIRECRAWL_URL: ${FIRECRAWL_URL:-http://100.73.241.74:3002}
+      FIRECRAWL_API_KEY: ${FIRECRAWL_API_KEY:-}
+      # GPU molecular dynamics: the MD job service on the LOQ (md_service/), over Tailscale. The token
+      # is the one generated into ~/md-service/.env on the LOQ.
+      MD_SERVICE_URL: ${MD_SERVICE_URL:-http://100.73.241.74:8765}
+      MD_SERVICE_TOKEN: ${MD_SERVICE_TOKEN:-}
       OPENALEX_API_KEY: ${OPENALEX_API_KEY:-}
-      # Two mutually exclusive ways to authenticate the `claude` CLI
-      # (app/claude_runner.py) -- pick whichever you actually have:
-      #  (a) API key: set ANTHROPIC_API_KEY below, nothing else to do.
-      #  (b) Claude subscription (Pro/Max), no API key: leave this blank
-      #      and instead run, once, after `docker compose up -d`:
+      # Two mutually exclusive ways to authenticate the `claude` CLI (app/claude_runner.py):
+      #  (a) API key: set ANTHROPIC_API_KEY.
+      #  (b) Claude subscription (Pro/Max): leave it blank and run, once, after `docker compose up -d`:
       #        docker compose exec -it orchestrator claude auth login
-      #      It prints a URL -- open it in any browser, on any machine, to
-      #      approve. Credentials land in the claude_config volume below and
-      #      persist across restarts/rebuilds; you won't be asked again.
+      #      Credentials persist in the orchestrator_home volume.
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
       CREDENTIAL_VAULT_KEY: ${CREDENTIAL_VAULT_KEY:-}
-      # Same gap as MATTERMOST_EXPERIMENT_COMMAND_SECRET above, lower
-      # severity (nothing insecure, just silently non-functional): all
-      # four of these are real, documented .env.example settings
-      # (app/llm_backend.py's provider selection for read_paper/experiment
-      # conclude) that were never wired through to the container at all --
-      # setting LM_STUDIO_BASE_URL in .env had no effect no matter what a
-      # user put there. "auto" mode still worked via ANTHROPIC_API_KEY or
-      # the claude CLI's own subscription fallback, which masked this.
       ORCHESTRATOR_PUBLIC_URL: ${ORCHESTRATOR_PUBLIC_URL:-http://localhost:8000}
       LLM_BACKEND: ${LLM_BACKEND:-auto}
       LLM_MODEL: ${LLM_MODEL:-claude-sonnet-5}
-      # host.docker.internal, not localhost -- LM Studio normally runs on
-      # the host, not in this compose stack, same container-network
-      # addressing rule as every other host-run dependency in this file.
+      # host.docker.internal, not localhost -- LM Studio normally runs on the host.
       LM_STUDIO_BASE_URL: ${LM_STUDIO_BASE_URL:-}
       LM_STUDIO_CHAT_MODEL: ${LM_STUDIO_CHAT_MODEL:-}
     volumes:
-      # Mounts the whole home dir, not just .claude/ -- a second real bug
-      # found live: the CLI's auth (`claude auth login`) writes into
-      # .claude/, but its own general config/onboarding state lives in a
-      # SIBLING file, ~/.claude.json, which isn't under .claude/ at all.
-      # With only .claude/ mounted, that file silently reset to nothing on
-      # every container recreation, and a live agent run then completed
-      # with zero output and no error (not even a crash) instead of a real
-      # answer -- worse than fix #1's loud crash, since nothing surfaced it
-      # as a failure. Mounting the parent directory covers both files with
-      # one volume.
+      # The whole home dir, not just .claude/: the CLI keeps auth in .claude/ and its onboarding
+      # state in the sibling ~/.claude.json; mounting the parent covers both.
       - orchestrator_home:/home/orchestrator
-      # app/config.py's experiments_dir/papers_download_dir default to
-      # "../data/..." -- relative to WORKDIR /app, that's /data. A real
-      # bug found live: pre-existing Experiment rows (created by an
-      # earlier host-run orchestrator, where "../data" correctly resolved
-      # against the host's orchestrator/ cwd) crashed the containerized
-      # agent with "Working directory does not exist" the moment a
-      # message landed in a channel with an already-open Experiment,
-      # since /data never existed in the container at all. Bind-mounting
-      # the repo's own data/ here makes the existing relative-path
-      # default resolve correctly in both the host-run and containerized
-      # cases, with no code change, and reuses the same host directory
-      # data/README.md already documents (Databases/, Experiments/,
-      # scihub.sql).
+      # app/config.py's experiments_dir/papers_download_dir default to "../data/..." which resolves
+      # to /data in the container. Reuses the host directory data/README.md documents.
       - ./data:/data
+      # The Obsidian vault. Point OBSIDIAN_VAULT_PATH at your real vault (or the fresh one made by
+      # `python scripts/init_vault.py`); defaults to ./vault next to this file.
+      - ${OBSIDIAN_VAULT_PATH:-./vault}:/vault
     ports:
       - "127.0.0.1:8000:8000"
-    # Previously undefined -- `docker compose ps` couldn't distinguish "the
-    # process is up" from "it's actually serving requests" for this service
-    # (postgres already had one). /health (app/main.py) is a plain liveness
-    # check, not a dependency check -- see docs/16-production-operations.md
-    # for what to check when this passes but the agent still isn't working.
+    # /health (app/main.py) is a plain liveness check, not a dependency check -- see
+    # docs/16-production-operations.md for what to check when it passes but the agent isn't working.
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
       interval: 15s
@@ -202,9 +94,4 @@ services:
 
 volumes:
   pg_data:
-  mm_data:
-  mm_logs:
-  mm_config:
-  mm_plugins:
   orchestrator_home:
-  camofox_data:

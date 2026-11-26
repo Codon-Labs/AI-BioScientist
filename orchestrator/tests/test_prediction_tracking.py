@@ -1,6 +1,6 @@
 """Real test for app/prediction_tracking.py -- no mocking, runs
 against a live Postgres (same skip-cleanly-if-unreachable pattern as
-test_mattermost_webhook_concurrency.py). Creates a real Task/ToolCall,
+the old chat-webhook concurrency test). Creates a real Task/ToolCall,
 records real outcomes against it, and asserts on the real aggregate
 track-record stats, then cleans up."""
 import uuid
@@ -41,8 +41,6 @@ async def test_record_and_aggregate_real_outcomes():
         pytest.skip(f"Orchestrator Postgres not reachable: {exc}")
     if org is None or agent is None:
         pytest.skip("No seeded Org/Agent row -- run scripts/seed_dev_data.py first.")
-
-    channel_id = f"test-track-{uuid.uuid4()}"
     tool_source_name = f"test-tool-{uuid.uuid4().hex[:8]}"
     experiment_id = task_id = tool_source_id = None
     tool_call_ids: list[uuid.UUID] = []
@@ -50,7 +48,7 @@ async def test_record_and_aggregate_real_outcomes():
 
     async with async_session() as db:
         experiment = Experiment(
-            org_id=org.id, agent_id=agent.id, channel_id=channel_id,
+            org_id=org.id, agent_id=agent.id,
             name="Prediction tracking test", folder_path="/tmp/track-test",
         )
         db.add(experiment)
@@ -59,7 +57,7 @@ async def test_record_and_aggregate_real_outcomes():
 
         task = Task(
             org_id=org.id, agent_id=agent.id, experiment_id=experiment_id,
-            mattermost_thread_id=f"thread-{uuid.uuid4()}", requested_by_user_id="test-user",
+            client_ref=f"thread-{uuid.uuid4()}", requested_by_user_id="test-user",
             raw_request="Dock this compound.", status="completed",
         )
         db.add(task)

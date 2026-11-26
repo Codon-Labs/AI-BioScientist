@@ -1,19 +1,15 @@
 """Real file-upload pipeline for the R-bridge's data-gated tools
 (docs/17-remaining-tools-wiring-plan.md Phase 3 -- Seurat, dada2,
-SoupX, monocle, InferCNV, Giotto, tximport, sleuth). Mattermost's real
-Outgoing Webhook payload includes a `file_ids` field (confirmed against
-Mattermost's own server source, `OutgoingWebhookPayload.FileIds` in
-server/public/model/outgoing_webhook.go) -- a comma-separated list of
-file IDs attached to the triggering post. This module downloads those
-real files (via `MattermostClient.download_file`, real
-`GET /api/v4/files/{id}`) into the current experiment's own
-`uploads/` folder and classifies each by real format so the master
-agent's `list_uploaded_files` tool (app/tools/experiment_uploads.py)
-can tell the researcher what's usable and by which tool.
+SoupX, monocle, InferCNV, Giotto, tximport, sleuth). A researcher adds
+files to an experiment through the experiments API
+(app/routers/experiments.py, `experiment_add_file` in Claude Code); this
+module stores them in the experiment's own `uploads/` folder and classifies
+each by real format so the master agent's `list_uploaded_files` tool
+(app/tools/experiment_uploads.py) can tell the researcher what's usable and
+by which tool.
 
-Kept out of app/routers/mattermost_webhook.py itself (which just calls
-`handle_uploaded_files` once per task) -- same separation as
-app/experiment_synthesis.py from that router.
+Kept out of the router itself (which just calls `store_uploaded_files`) --
+same separation as app/experiment_synthesis.py.
 """
 import logging
 import tarfile
@@ -22,7 +18,6 @@ from pathlib import Path
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.mattermost_client import MattermostClient
 from app.models import Attachment
 from app.text_extraction import extract_text_content
 
@@ -154,52 +149,32 @@ def _real_content_root(extract_dir: Path) -> Path:
 _GENERAL_DOCUMENT_FORMATS = {"pdf_document", "docx_document", "text_document"}
 
 
-async def handle_uploaded_files(
-    mm: MattermostClient,
-    file_ids: list[str],
+async def store_uploaded_files(
+    files: list[tuple[str, bytes]],
     experiment_dir: Path,
     db: AsyncSession | None = None,
     experiment_id=None,
     task_id=None,
 ) -> list[dict]:
-    """Download every real file attached to the triggering Mattermost
-    post into <experiment_dir>/uploads/, and classify each. Returns a
-    list of {filename, size, format, path} -- the same shape
-    list_uploaded_files reads back later, so a caller can also post an
-    immediate summary. Never fabricates a format for a file it
-    couldn't actually download or open.
+    """Store every (filename, bytes) pair into <experiment_dir>/uploads/ and
+    classify each. Returns a list of {filename, size, format, path} -- the
+    same shape list_uploaded_files reads back later. Filenames are reduced to
+    their basename so a caller can never write outside the uploads folder.
 
     Multi-stage research pipeline plan, ingestion stage: when `db` +
     `experiment_id` are supplied, also runs text extraction for general
-    document formats (writing a `<filename>.extracted.txt` sidecar the new
+    document formats (writing a `<filename>.extracted.txt` sidecar the
     read_ingested_content tool serves back) and persists one Attachment row
-    per file -- the audit trail app/models.py's Attachment closes. Callers
-    with no live experiment (none exist today, but kept optional rather
-    than required so a future standalone/test call isn't forced into a real
-    DB session just to download files) get the old behavior unchanged."""
+    per file -- the audit trail app/models.py's Attachment closes."""
     uploads_dir = experiment_dir / "uploads"
     uploads_dir.mkdir(parents=True, exist_ok=True)
 
     results = []
-    for file_id in file_ids:
-        file_id = file_id.strip()
-        if not file_id:
+    for raw_name, content in files:
+        filename = Path(raw_name).name.strip()
+        if not filename or filename in {".", ".."}:
+            results.append({"filename": raw_name, "size": None, "format": "download_failed", "path": None})
             continue
-        try:
-            info = await mm.get_file_info(file_id)
-            filename = info.get("name", file_id)
-            content = await mm.download_file(file_id)
-        except Exception as exc:  # noqa: BLE001 -- a failed download for one file must not lose the others
-            logger.warning("Failed to download Mattermost file %s: %s", file_id, exc)
-            results.append({"filename": file_id, "size": None, "format": "download_failed", "path": None})
-            if db is not None and experiment_id is not None:
-                db.add(Attachment(
-                    experiment_id=experiment_id, task_id=task_id, source_type="mattermost_file",
-                    original_ref=file_id, filename_or_title=None, detected_format="download_failed",
-                    storage_path="", extraction_status="failed",
-                ))
-            continue
-
         dest_path = uploads_dir / filename
         dest_path.write_bytes(content)
         file_format = classify_upload(dest_path)
@@ -215,8 +190,8 @@ async def handle_uploaded_files(
                 else:
                     extraction_status = "unreadable"
             db.add(Attachment(
-                experiment_id=experiment_id, task_id=task_id, source_type="mattermost_file",
-                original_ref=file_id, filename_or_title=filename, detected_format=file_format,
+                experiment_id=experiment_id, task_id=task_id, source_type="file",
+                original_ref=filename, filename_or_title=filename, detected_format=file_format,
                 storage_path=str(dest_path), extraction_status=extraction_status,
             ))
 

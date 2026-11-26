@@ -30,14 +30,14 @@ FORMAT_DESCRIPTIONS = {
     "table": "a plain CSV/TSV table -- may be a count matrix or spatial coordinates depending on content",
     "unrecognized_archive": "an archive that doesn't match any known bundle format (10x matrix trio or Salmon/Kallisto quant output)",
     "unknown": "unrecognized file type",
-    "download_failed": "this file failed to download from Mattermost -- ask the researcher to re-upload it",
+    "download_failed": "this file could not be stored -- ask the researcher to re-upload it",
 }
 
 
 @tool(
     "list_uploaded_files",
     "List every file the researcher has actually uploaded to this "
-    "experiment (via a Mattermost message attachment), with its real "
+    "experiment (through the experiments API), with its real "
     "detected format and which R-bridge tool(s) it's usable with. Call "
     "this before using any tool that needs a researcher-supplied file "
     "(dada2_denoise_amplicons, seurat_analyze_scrna, "

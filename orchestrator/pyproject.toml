@@ -1,7 +1,7 @@
 [project]
 name = "openbiolab-orchestrator"
 version = "0.1.0"
-description = "Routes Mattermost messages to Claude Code/Codex agents, enforces grounding on every response."
+description = "Runs Claude Code/Codex research agents for Claude Code, enforces grounding on every response, writes results to an Obsidian vault."
 requires-python = ">=3.11"
 dependencies = [
     "fastapi>=0.115,<1.0",

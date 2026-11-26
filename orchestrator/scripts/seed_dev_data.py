@@ -1,9 +1,10 @@
-"""Seeds one Org + the one master Agent for local dev, matching whatever
-scripts/bootstrap_mattermost.py created (docs/10-build-plan.md). Also wires
+"""Seeds one Org + the one master Agent for local dev (docs/23-claude-code-obsidian.md:
+no chat bot to register any more -- the agent is addressed through the experiments
+API). Also wires
 TOOL_BINDING rows for every tool source named --tools (default: every real
 tool source this script knows about -- see ALL_KNOWN_TOOLS below), creating
 the ToolSource if it doesn't exist yet. Idempotent -- safe to re-run
-(updates the bot token/name/tool bindings if they changed).
+(updates the name/tool bindings if they changed).
 
 The default used to be just "pubmed" -- a real gap for anyone following
 README.md's Getting Started end to end with no other guidance: the agent
@@ -22,8 +23,7 @@ flag; "cluster" on the Agent model is vestigial post-pivot
 
 Usage:
   .venv/bin/python scripts/seed_dev_data.py \\
-    --team-id <mattermost_team_id> --bot-user-id <bot_user_id> \\
-    --bot-token <bot_access_token> [--name "OpenBioLab"] [--tools pubmed,chembl,...]
+    [--slug dev] [--name "OpenBioLab"] [--tools pubmed,chembl,...]
 """
 import argparse
 import asyncio
@@ -36,7 +36,6 @@ from sqlalchemy import select  # noqa: E402
 
 from app.db import async_session  # noqa: E402
 from app.models import Agent, Org, ToolBinding, ToolSource  # noqa: E402
-from app.vault import encrypt  # noqa: E402
 
 # name -> (category, access_model, mcp_server_ref, requires_expert_review,
 # requires_credential) for tool sources this script knows how to create.
@@ -51,6 +50,10 @@ from app.vault import encrypt  # noqa: E402
 # until a real tool file + credential exist, not a live broken tool.
 KNOWN_TOOL_SOURCES = {
     "pubmed": ("literature", "free_public", "in-process:app.tools.pubmed", False, False),
+    # OpenSERP search + FireCrawl scraping (app/tools/web_services.py); replaced Camofox.
+    "web": ("web", "free_public", "in-process:app.tools.web_services", False, False),
+    # GPU molecular dynamics on the LOQ (md_service/).
+    "md": ("simulation", "free_public", "in-process:app.tools.md_simulation", False, False),
     "chembl": ("drug_discovery", "free_public", "in-process:app.tools.chembl", False, False),
     # docs/17-remaining-tools-wiring-plan.md Phase 1, Cheminformatics
     # cluster -- real SMILES -> 3D conformer generation (RDKit isomer
@@ -460,38 +463,24 @@ ALL_KNOWN_TOOLS = ",".join(
 )
 
 
-async def main(
-    team_id: str, bot_user_id: str, bot_token: str, name: str, tool_names: list[str],
-    grounding_log_channel_id: str = "",
-) -> None:
+async def main(slug: str, name: str, tool_names: list[str]) -> None:
     async with async_session() as db:
-        result = await db.execute(select(Org).where(Org.mattermost_team_id == team_id))
+        result = await db.execute(select(Org).where(Org.slug == slug))
         org = result.scalar_one_or_none()
         if org is None:
-            org = Org(
-                name="OpenBioLab (dev)", mattermost_team_id=team_id,
-                grounding_log_channel_id=grounding_log_channel_id or None,
-            )
+            org = Org(name="OpenBioLab (dev)", slug=slug)
             db.add(org)
             await db.flush()
             print(f"created org {org.id}")
         else:
-            if grounding_log_channel_id and org.grounding_log_channel_id != grounding_log_channel_id:
-                org.grounding_log_channel_id = grounding_log_channel_id
-                print(f"  updated org.grounding_log_channel_id -> {grounding_log_channel_id}")
             print(f"org already exists: {org.id}")
 
-        result = await db.execute(
-            select(Agent).where(Agent.mattermost_bot_user_id == bot_user_id)
-        )
+        result = await db.execute(select(Agent).where(Agent.org_id == org.id, Agent.name == name))
         agent = result.scalar_one_or_none()
-        encrypted_token = encrypt(bot_token) if bot_token else None
         if agent is None:
             agent = Agent(
                 org_id=org.id,
                 name=name,
-                mattermost_bot_user_id=bot_user_id,
-                encrypted_mattermost_bot_token=encrypted_token,
                 cluster="master",  # vestigial post-pivot, see 06-data-model.md
                 active=True,
             )
@@ -499,10 +488,7 @@ async def main(
             await db.flush()
             print(f"created agent {agent.id} ({name})")
         else:
-            agent.name = name
-            if encrypted_token:
-                agent.encrypted_mattermost_bot_token = encrypted_token
-            print(f"agent already exists, updated: {agent.id}")
+            print(f"agent already exists: {agent.id}")
 
         for tool_name in tool_names:
             result = await db.execute(select(ToolSource).where(ToolSource.name == tool_name))
@@ -546,22 +532,11 @@ async def main(
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("--team-id", required=True)
-    parser.add_argument("--bot-user-id", required=True)
-    parser.add_argument("--bot-token", default="", help="Mattermost personal access token for this bot")
+    parser.add_argument("--slug", default="dev", help="stable key for the org")
     parser.add_argument("--name", default="OpenBioLab")
     parser.add_argument(
         "--tools", default=ALL_KNOWN_TOOLS,
         help="Comma-separated tool source names to bind (default: every known real tool source)",
     )
-    parser.add_argument(
-        "--grounding-log-channel-id", default="",
-        help="Mattermost channel ID for the #grounding-log audit channel (FR-10)",
-    )
     args = parser.parse_args()
-    asyncio.run(
-        main(
-            args.team_id, args.bot_user_id, args.bot_token, args.name, args.tools.split(","),
-            args.grounding_log_channel_id,
-        )
-    )
+    asyncio.run(main(args.slug, args.name, args.tools.split(",")))
