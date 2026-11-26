@@ -10,6 +10,14 @@ from app import web_services as web
 from app.config import settings
 
 
+@pytest.fixture(autouse=True)
+def _forget_down_services():
+    """A connect failure now marks the service down for 30 s; that state must not leak between tests."""
+    web._down_until.clear()
+    yield
+    web._down_until.clear()
+
+
 def _mock(monkeypatch, handler):
     """Route every httpx client the module creates through `handler`."""
     monkeypatch.setattr(web, "_client", lambda: httpx.AsyncClient(transport=httpx.MockTransport(handler), timeout=5))
@@ -300,3 +308,84 @@ def test_every_tool_is_registered_with_a_matching_allowlist():
     assert len(tools.WEB_TOOLS) == 9
     assert set(tools.WEB_ALLOWED_TOOLS) == {f"mcp__web__{t.name}" for t in tools.WEB_TOOLS}
     assert tools.build_web_mcp_server() is not None
+
+
+# ---------------------------------------------------------------- a machine that is switched off
+
+async def test_a_dead_host_is_given_up_on_quickly_and_not_asked_again(monkeypatch):
+    """The LOQ going to sleep used to cost a full 90 s timeout per call, and download_paper makes many.
+    A refused connection stands in for the dead host: nothing listens on port 1."""
+    import time
+    monkeypatch.setattr(settings, "firecrawl_url", "http://127.0.0.1:1")
+
+    t0 = time.monotonic()
+    with pytest.raises(web.WebServiceError, match="unreachable"):
+        await web.scrape_url("https://93.184.216.34/page")
+    first = time.monotonic() - t0
+    assert first < 5, f"a dead host must be detected in seconds, took {first:.1f}s"
+
+    # the second call must not even try: it is refused locally, with a reason that names the fix
+    t1 = time.monotonic()
+    with pytest.raises(web.WebServiceError, match="not attempted") as refused:
+        await web.scrape_url("https://93.184.216.34/other")
+    assert "health.sh" in str(refused.value)           # the error tells the reader what to run
+    assert time.monotonic() - t1 < 0.5
+
+
+async def test_the_down_state_expires_so_a_recovered_host_is_used_again(monkeypatch):
+    import time
+    monkeypatch.setattr(settings, "firecrawl_url", "http://127.0.0.1:1")
+    with pytest.raises(web.WebServiceError):
+        await web.scrape_url("https://93.184.216.34/page")
+    web._down_until["FireCrawl"] = time.monotonic() - 1          # the 30 s have passed
+    with pytest.raises(web.WebServiceError, match="unreachable at") as exc:
+        await web.scrape_url("https://93.184.216.34/page")
+    assert "not attempted" not in str(exc.value), "after expiry the call must be attempted again"
+
+
+async def test_one_service_being_down_does_not_block_the_other(monkeypatch):
+    """Search is on the Pi and scraping on the LOQ. The LOQ being off must not stop search working."""
+    monkeypatch.setattr(settings, "firecrawl_url", "http://127.0.0.1:1")
+    with pytest.raises(web.WebServiceError):
+        await web.scrape_url("https://93.184.216.34/page")
+    _mock(monkeypatch, lambda req: _json({"results": [], "clusters": [], "meta": {}}))
+    hits = await web.search_web("anything")
+    assert hits.hits == []
+
+
+def test_the_connect_limit_is_short_and_the_read_limit_is_not():
+    t = web._client().timeout
+    assert t.connect == settings.web_connect_timeout_s <= 10
+    assert t.read == settings.web_request_timeout_s >= 60
+
+
+# ---------------------------------------------------------------- IPv6-only networks (NAT64)
+
+@pytest.mark.parametrize("addr, internal", [
+    ("64:ff9b::14cf:4952", False),    # NAT64 around 20.207.73.82, a public host: github.com on an IPv6-only network
+    ("64:ff9b::a00:1", True),         # around 10.0.0.1
+    ("64:ff9b::7f00:1", True),        # around 127.0.0.1: Python calls this global, so it used to slip through
+    ("64:ff9b::a9fe:a9fe", True),     # around 169.254.169.254, the cloud metadata address
+    ("64:ff9b::6440:1", True),        # around 100.64.0.1, carrier-grade NAT, which is the tailnet's range
+    ("::ffff:10.0.0.1", True),        # v4-mapped private
+    ("::ffff:8.8.8.8", False),        # v4-mapped public
+    ("2600:1901:0:c831::", False),    # an ordinary global IPv6 address
+    ("::1", True),
+])
+def test_the_guard_judges_the_ipv4_inside_a_nat64_address(addr, internal):
+    import ipaddress
+    assert web._ip_is_internal(ipaddress.ip_address(addr)) is internal
+
+
+async def test_a_host_with_a_nat64_record_next_to_a_public_one_is_allowed(monkeypatch):
+    """What github.com looks like from this network: a public A record and a 64:ff9b:: AAAA record."""
+    fake = [(2, 1, 6, "", ("135.235.149.144", 0)), (10, 1, 6, "", ("64:ff9b::14cf:4952", 0, 0, 0))]
+    monkeypatch.setattr(web.socket, "getaddrinfo", lambda *a, **k: fake)
+    assert await web.assert_public_url("https://github.com/karpathy/autoresearch") == "https://github.com/karpathy/autoresearch"
+
+
+async def test_a_host_that_resolves_only_to_a_wrapped_loopback_is_still_blocked(monkeypatch):
+    fake = [(10, 1, 6, "", ("64:ff9b::7f00:1", 0, 0, 0))]
+    monkeypatch.setattr(web.socket, "getaddrinfo", lambda *a, **k: fake)
+    with pytest.raises(web.UnsafeURLError):
+        await web.assert_public_url("https://rebind.example.com/")
