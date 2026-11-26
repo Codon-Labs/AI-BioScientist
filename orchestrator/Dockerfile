@@ -1,5 +1,11 @@
 FROM python:3.11-slim
 
+# Every download below retries. This image pulls 22 artefacts from 8 hosts (GitHub, Zenodo, CRAN,
+# NCBI, S3 ...), and a single bad minute on any of them used to kill a multi-hour build with no
+# diagnosis beyond "exit code 22". Found when a rebuild died on a Zenodo 503. Retrying does not make
+# the build reproducible -- these URLs are still unpinned and uncheck-summed -- but it makes it
+# survive the ordinary flakiness of the public internet.
+
 # Node.js + the `claude` CLI -- app/claude_runner.py's claude_agent_sdk shells
 # out to a real `claude` subprocess per agent run. This is what lets the
 # orchestrator run identically on Mac/Linux/Windows: the CLI only runs inside
@@ -82,7 +88,7 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends curl ca-certificates gnupg mafft hmmer build-essential zlib1g-dev \
        ncbi-blast+ clustalo emboss prodigal mummer dssp git cmake fasttree paml eigensoft libgsl-dev libboost-dev \
        xtb openjdk-21-jdk-headless maven kraken2 prokka barrnap bedtools fastani \
-    && curl -fsSL https://deb.nodesource.com/setup_20.x | bash - \
+    && curl -fsSL --retry 5 --retry-delay 5 --retry-all-errors --retry-max-time 600 https://deb.nodesource.com/setup_20.x | bash - \
     && apt-get install -y --no-install-recommends nodejs \
     && npm install -g @anthropic-ai/claude-code \
     && apt-get purge -y gnupg && apt-get autoremove -y \
@@ -93,16 +99,16 @@ RUN apt-get update \
 # installed from the project's official prebuilt static binary release
 # instead, same "not apt-installable, needs its own step" class as
 # hmmer/mafft above just via a different install mechanism.
-RUN curl -fsSL https://github.com/bbuchfink/diamond/releases/download/v2.1.9/diamond-linux64.tar.gz \
+RUN curl -fsSL --retry 5 --retry-delay 5 --retry-all-errors --retry-max-time 600 https://github.com/bbuchfink/diamond/releases/download/v2.1.9/diamond-linux64.tar.gz \
     | tar xz -C /usr/local/bin diamond
 
 # Foldseek/FoldMason (app/tools/foldseek_search.py,
 # app/tools/foldmason_align.py) -- not apt-installable, installed from
 # their official prebuilt static binary releases, same class as
 # DIAMOND above.
-RUN curl -fsSL https://mmseqs.com/foldseek/foldseek-linux-avx2.tar.gz | tar xz -C /tmp \
+RUN curl -fsSL --retry 5 --retry-delay 5 --retry-all-errors --retry-max-time 600 https://mmseqs.com/foldseek/foldseek-linux-avx2.tar.gz | tar xz -C /tmp \
     && mv /tmp/foldseek/bin/foldseek /usr/local/bin/foldseek && rm -rf /tmp/foldseek
-RUN curl -fsSL https://mmseqs.com/foldmason/foldmason-linux-avx2.tar.gz | tar xz -C /tmp \
+RUN curl -fsSL --retry 5 --retry-delay 5 --retry-all-errors --retry-max-time 600 https://mmseqs.com/foldmason/foldmason-linux-avx2.tar.gz | tar xz -C /tmp \
     && mv /tmp/foldmason/bin/foldmason /usr/local/bin/foldmason && rm -rf /tmp/foldmason
 
 # US-align (app/tools/usalign_tmscore.py) -- not apt-installable, compiled
@@ -150,7 +156,7 @@ RUN git clone --depth 1 --branch Linux https://github.com/chaoszhang/ASTER.git /
 # diamond/mcl/fastme binaries and needs no separate install step beyond
 # extraction, unlike DIAMOND/Foldseek/FoldMason above which are lone
 # binaries.
-RUN curl -fsSL https://github.com/davidemms/OrthoFinder/releases/download/2.5.5/OrthoFinder.tar.gz \
+RUN curl -fsSL --retry 5 --retry-delay 5 --retry-all-errors --retry-max-time 600 https://github.com/davidemms/OrthoFinder/releases/download/2.5.5/OrthoFinder.tar.gz \
     | tar xz -C /opt \
     && ln -s /opt/OrthoFinder/orthofinder /usr/local/bin/orthofinder
 
@@ -159,13 +165,13 @@ RUN curl -fsSL https://github.com/davidemms/OrthoFinder/releases/download/2.5.5/
 # apt-installable (checked before assuming); installed from its own
 # project site's prebuilt static Linux binary, same class as
 # DIAMOND/Foldseek above.
-RUN curl -fsSL https://dalexander.github.io/admixture/binaries/admixture_linux-1.4.0.tar.gz | tar xz -C /tmp \
+RUN curl -fsSL --retry 5 --retry-delay 5 --retry-all-errors --retry-max-time 600 https://dalexander.github.io/admixture/binaries/admixture_linux-1.4.0.tar.gz | tar xz -C /tmp \
     && mv /tmp/admixture_linux-1.4.0/admixture /usr/local/bin/admixture && rm -rf /tmp/admixture_linux-1.4.0
 
 # selscan (app/tools/selscan_nsl.py, same cluster) -- not apt-installable,
 # installed from its own official prebuilt static Linux binary release
 # (github.com/szpiech/selscan), same class as ADMIXTURE above.
-RUN curl -fsSL -o /usr/local/bin/selscan \
+RUN curl -fsSL --retry 5 --retry-delay 5 --retry-all-errors --retry-max-time 600 -o /usr/local/bin/selscan \
       https://github.com/szpiech/selscan/releases/download/v3.0.1/selscan-v3.0.1-linux \
     && chmod +x /usr/local/bin/selscan
 
@@ -174,7 +180,7 @@ RUN curl -fsSL -o /usr/local/bin/selscan \
 # confirmed against the project's own bioconda build script rather than
 # guessed) against the libgsl-dev/libboost-dev apt packages installed
 # above.
-RUN curl -fsSL https://bitbucket.org/nygcresearch/treemix/downloads/treemix-1.13.tar.gz -o /tmp/treemix.tar.gz \
+RUN curl -fsSL --retry 5 --retry-delay 5 --retry-all-errors --retry-max-time 600 https://bitbucket.org/nygcresearch/treemix/downloads/treemix-1.13.tar.gz -o /tmp/treemix.tar.gz \
     && tar xzf /tmp/treemix.tar.gz -C /tmp && cd /tmp/treemix-1.13 \
     && ./configure && make && make install \
     && cd / && rm -rf /tmp/treemix.tar.gz /tmp/treemix-1.13
@@ -191,9 +197,9 @@ RUN curl -fsSL https://bitbucket.org/nygcresearch/treemix/downloads/treemix-1.13
 # build time" pattern as equilibrator_thermo/mhcflurry above, just a
 # much smaller payload.
 RUN mkdir -p /opt/ldsc_ref \
-    && curl -fsSL "https://zenodo.org/records/7768714/files/1000G_Phase3_ldscores.tgz?download=1" \
+    && curl -fsSL --retry 5 --retry-delay 5 --retry-all-errors --retry-max-time 600 "https://zenodo.org/records/7768714/files/1000G_Phase3_ldscores.tgz?download=1" \
        | tar xz -C /opt/ldsc_ref \
-    && curl -fsSL "https://zenodo.org/records/7768714/files/1000G_Phase3_weights_hm3_no_MHC.tgz?download=1" \
+    && curl -fsSL --retry 5 --retry-delay 5 --retry-all-errors --retry-max-time 600 "https://zenodo.org/records/7768714/files/1000G_Phase3_weights_hm3_no_MHC.tgz?download=1" \
        | tar xz -C /opt/ldsc_ref
 
 # BioTransformer (app/tools/biotransformer_metabolism.py, docs/17
@@ -227,7 +233,7 @@ RUN git clone --depth 1 https://github.com/Wishartlab-openscience/Biotransformer
 # -- installed to /usr/local/bin, which takes PATH precedence over
 # apt's /usr/bin, so prokka picks this up instead of erroring on a
 # missing tool.
-RUN curl -fsSL https://ftp.ncbi.nlm.nih.gov/asn1-converters/by_program/table2asn/linux64.table2asn.gz -o /tmp/table2asn.gz \
+RUN curl -fsSL --retry 5 --retry-delay 5 --retry-all-errors --retry-max-time 600 https://ftp.ncbi.nlm.nih.gov/asn1-converters/by_program/table2asn/linux64.table2asn.gz -o /tmp/table2asn.gz \
     && gunzip /tmp/table2asn.gz && mv /tmp/table2asn /usr/local/bin/tbl2asn && chmod +x /usr/local/bin/tbl2asn
 
 # Kaiju (app/tools/kaiju_classify.py, docs/17 Phase 2, Metagenomics
@@ -246,7 +252,7 @@ RUN git clone --depth 1 https://github.com/bioinformatics-centre/kaiju.git /tmp/
 # DIAMOND/Foldseek above. Its reference database is fetched via the
 # tool's own `amrfinder_update` command (the real, maintained way to
 # get it -- not hand-curled file-by-file from NCBI's FTP listing).
-RUN mkdir -p /opt/amrfinder && curl -fsSL https://github.com/ncbi/amr/releases/download/amrfinder_v4.2.7/amrfinder_binaries_v4.2.7.tar.gz \
+RUN mkdir -p /opt/amrfinder && curl -fsSL --retry 5 --retry-delay 5 --retry-all-errors --retry-max-time 600 https://github.com/ncbi/amr/releases/download/amrfinder_v4.2.7/amrfinder_binaries_v4.2.7.tar.gz \
     | tar xz -C /opt/amrfinder \
     && ln -sf /opt/amrfinder/amrfinder /usr/local/bin/amrfinder \
     && ln -sf /opt/amrfinder/amrfinder_update /usr/local/bin/amrfinder_update \
@@ -293,15 +299,15 @@ RUN mkdir -p /opt/amrfinder && curl -fsSL https://github.com/ncbi/amr/releases/d
 # version still requires a rebuild/redeploy of this image (these RUN
 # layers are the source of truth for what's on disk) -- the freshness
 # check tells you *when* that's worth doing, it doesn't do it for you.
-RUN mkdir -p /opt/kraken2_db && curl -fsSL https://genome-idx.s3.amazonaws.com/kraken/k2_viral_20260626.tar.gz \
+RUN mkdir -p /opt/kraken2_db && curl -fsSL --retry 5 --retry-delay 5 --retry-all-errors --retry-max-time 600 https://genome-idx.s3.amazonaws.com/kraken/k2_viral_20260626.tar.gz \
     | tar xz -C /opt/kraken2_db
-RUN mkdir -p /opt/kaiju_db && curl -fsSL https://kaiju-idx.s3.eu-central-1.amazonaws.com/2024/kaiju_db_viruses_2024-08-15.tgz \
+RUN mkdir -p /opt/kaiju_db && curl -fsSL --retry 5 --retry-delay 5 --retry-all-errors --retry-max-time 600 https://kaiju-idx.s3.eu-central-1.amazonaws.com/2024/kaiju_db_viruses_2024-08-15.tgz \
     | tar xz -C /opt/kaiju_db
-RUN mkdir -p /opt/bakta_db && curl -fsSL https://zenodo.org/record/14916843/files/db-light.tar.xz -o /tmp/db-light.tar.xz \
+RUN mkdir -p /opt/bakta_db && curl -fsSL --retry 5 --retry-delay 5 --retry-all-errors --retry-max-time 600 https://zenodo.org/record/14916843/files/db-light.tar.xz -o /tmp/db-light.tar.xz \
     && tar xJf /tmp/db-light.tar.xz -C /opt/bakta_db --strip-components=1 && rm /tmp/db-light.tar.xz
-RUN mkdir -p /opt/checkm2_db && curl -fsSL https://zenodo.org/records/14897628/files/checkm2_database.tar.gz -o /tmp/checkm2_db.tar.gz \
+RUN mkdir -p /opt/checkm2_db && curl -fsSL --retry 5 --retry-delay 5 --retry-all-errors --retry-max-time 600 https://zenodo.org/records/14897628/files/checkm2_database.tar.gz -o /tmp/checkm2_db.tar.gz \
     && tar xzf /tmp/checkm2_db.tar.gz -C /opt/checkm2_db --strip-components=1 && rm /tmp/checkm2_db.tar.gz
-RUN mkdir -p /opt/checkv_db && curl -fsSL https://portal.nersc.gov/CheckV/checkv-db-v1.5.tar.gz -o /tmp/checkv_db.tar.gz \
+RUN mkdir -p /opt/checkv_db && curl -fsSL --retry 5 --retry-delay 5 --retry-all-errors --retry-max-time 600 https://portal.nersc.gov/CheckV/checkv-db-v1.5.tar.gz -o /tmp/checkv_db.tar.gz \
     && tar xzf /tmp/checkv_db.tar.gz -C /opt/checkv_db --strip-components=1 && rm /tmp/checkv_db.tar.gz
 
 # mkdssp (dssp_secondary_structure.py) -- real, confirmed-live bug found
@@ -316,7 +322,7 @@ RUN mkdir -p /opt/checkv_db && curl -fsSL https://portal.nersc.gov/CheckV/checkv
 # live: `ls /var/cache/libcifpp` before this fix). Fetching it directly
 # here, matching every other reference-data-baked-in-at-build-time
 # pattern already in this file.
-RUN curl -fsSL https://files.wwpdb.org/pub/pdb/data/monomers/components.cif.gz \
+RUN curl -fsSL --retry 5 --retry-delay 5 --retry-all-errors --retry-max-time 600 https://files.wwpdb.org/pub/pdb/data/monomers/components.cif.gz \
     | gunzip -c > /var/cache/libcifpp/components.cif
 
 # IgBLAST (app/tools/pyir_annotate.py, docs/17 Phase 1 Immunoinformatics
@@ -329,7 +335,7 @@ RUN curl -fsSL https://files.wwpdb.org/pub/pdb/data/monomers/components.cif.gz \
 # on (confirmed by extracting the real .deb locally and listing every
 # file in it, not assumed from the package name). Fixed by installing
 # NCBI's own official prebuilt Linux binary release directly instead.
-RUN curl -fsSL https://ftp.ncbi.nlm.nih.gov/blast/executables/igblast/release/LATEST/ncbi-igblast-1.22.0-x64-linux.tar.gz \
+RUN curl -fsSL --retry 5 --retry-delay 5 --retry-all-errors --retry-max-time 600 https://ftp.ncbi.nlm.nih.gov/blast/executables/igblast/release/LATEST/ncbi-igblast-1.22.0-x64-linux.tar.gz \
     | tar xz -C /opt \
     && ln -s /opt/ncbi-igblast-1.22.0/bin/igblastn /usr/local/bin/igblastn \
     && ln -s /opt/ncbi-igblast-1.22.0/bin/igblastp /usr/local/bin/igblastp \
