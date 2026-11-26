@@ -108,7 +108,27 @@ class JobResult:
 
 # ---------------------------------------------------------------- URL safety
 
+# On an IPv6-only network (common on mobile and some home ISPs) DNS64 hands back 64:ff9b::/96 addresses,
+# which are an ordinary IPv4 address wrapped in IPv6. Python flags that whole range `is_reserved`, so the
+# guard below refused every site on such a network: a host is blocked if ANY address it resolves to looks
+# internal, and each one got a NAT64 record. The wrapper says nothing about where the traffic goes; the
+# IPv4 inside it does, so judge that. The same unwrapping closes the opposite hole: 64:ff9b::7f00:1 is
+# 127.0.0.1 in a coat, and Python calls it global.
+_NAT64 = ipaddress.ip_network("64:ff9b::/96")
+
+
+def _unwrap(ip: ipaddress._BaseAddress) -> ipaddress._BaseAddress:
+    """The IPv4 address an IPv6 address merely carries (v4-mapped or NAT64), else the address itself."""
+    if ip.version == 6:
+        if ip.ipv4_mapped is not None:
+            return ip.ipv4_mapped
+        if ip in _NAT64:
+            return ipaddress.IPv4Address(ip.packed[-4:])
+    return ip
+
+
 def _ip_is_internal(ip: ipaddress._BaseAddress) -> bool:
+    ip = _unwrap(ip)
     return (
         ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_multicast
         or ip.is_reserved or ip.is_unspecified or (ip.version == 4 and ip in _CGNAT)

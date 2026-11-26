@@ -357,3 +357,35 @@ def test_the_connect_limit_is_short_and_the_read_limit_is_not():
     t = web._client().timeout
     assert t.connect == settings.web_connect_timeout_s <= 10
     assert t.read == settings.web_request_timeout_s >= 60
+
+
+# ---------------------------------------------------------------- IPv6-only networks (NAT64)
+
+@pytest.mark.parametrize("addr, internal", [
+    ("64:ff9b::14cf:4952", False),    # NAT64 around 20.207.73.82, a public host: github.com on an IPv6-only network
+    ("64:ff9b::a00:1", True),         # around 10.0.0.1
+    ("64:ff9b::7f00:1", True),        # around 127.0.0.1: Python calls this global, so it used to slip through
+    ("64:ff9b::a9fe:a9fe", True),     # around 169.254.169.254, the cloud metadata address
+    ("64:ff9b::6440:1", True),        # around 100.64.0.1, carrier-grade NAT, which is the tailnet's range
+    ("::ffff:10.0.0.1", True),        # v4-mapped private
+    ("::ffff:8.8.8.8", False),        # v4-mapped public
+    ("2600:1901:0:c831::", False),    # an ordinary global IPv6 address
+    ("::1", True),
+])
+def test_the_guard_judges_the_ipv4_inside_a_nat64_address(addr, internal):
+    import ipaddress
+    assert web._ip_is_internal(ipaddress.ip_address(addr)) is internal
+
+
+async def test_a_host_with_a_nat64_record_next_to_a_public_one_is_allowed(monkeypatch):
+    """What github.com looks like from this network: a public A record and a 64:ff9b:: AAAA record."""
+    fake = [(2, 1, 6, "", ("135.235.149.144", 0)), (10, 1, 6, "", ("64:ff9b::14cf:4952", 0, 0, 0))]
+    monkeypatch.setattr(web.socket, "getaddrinfo", lambda *a, **k: fake)
+    assert await web.assert_public_url("https://github.com/karpathy/autoresearch") == "https://github.com/karpathy/autoresearch"
+
+
+async def test_a_host_that_resolves_only_to_a_wrapped_loopback_is_still_blocked(monkeypatch):
+    fake = [(10, 1, 6, "", ("64:ff9b::7f00:1", 0, 0, 0))]
+    monkeypatch.setattr(web.socket, "getaddrinfo", lambda *a, **k: fake)
+    with pytest.raises(web.UnsafeURLError):
+        await web.assert_public_url("https://rebind.example.com/")
