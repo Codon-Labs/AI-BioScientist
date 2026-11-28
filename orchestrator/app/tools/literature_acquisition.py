@@ -1,10 +1,10 @@
-"""Exhaustive Literature Acquisition Pipeline
+"""Exhaustive Literature Acquisition Pipeline with Rate Limit Resilience
 
 Finds EVERY possible paper on a topic, then acquires them intelligently:
   1. DISCOVERY: Exhaustive search across ALL sources
-     - OpenAlex (250M indexed works)
+     - OpenAlex (250M indexed works) - with rate limit fallback
      - SERP web search (grey literature, preprints, non-indexed)
-     - Broaden coverage maximally
+     - If OpenAlex rate limited (429): continue with SERP + Sci-Hub combo only
   
   2. ACQUISITION: Multi-tier smart strategy (not just Sci-Hub)
      - Tier 1: Direct OA downloads (publisher/repo URLs)
@@ -17,6 +17,7 @@ Finds EVERY possible paper on a topic, then acquires them intelligently:
      - Full traceability
 
 Goal: Maximum coverage + intelligent acquisition + permanent knowledge base
+Resilience: Research never stops, even if OpenAlex is rate limited
 """
 import asyncio
 import json
@@ -59,39 +60,49 @@ SCIHUB_MIRRORS = [
     "discover_exhaustive",
     "EXHAUSTIVE paper discovery: Find EVERY possible paper on a topic. "
     "Chains OpenAlex (indexed works) + SERP (web/grey literature/preprints) "
-    "to maximize coverage. Returns deduplicated list of DOIs with metadata "
-    "(title, year, source, OA status). No caps on results - returns all found.",
+    "to maximize coverage. Returns deduplicated list of DOIs with metadata. "
+    "RESILIENCE: If OpenAlex rate-limited (429), gracefully uses SERP + Sci-Hub combo instead. "
+    "No caps on results - returns all found.",
     {"query": str},
 )
 async def discover_exhaustive(args: dict[str, Any]) -> dict[str, Any]:
-    """Exhaustive discovery: OpenAlex + SERP combined."""
+    """Exhaustive discovery: OpenAlex + SERP combined (with rate limit fallback)."""
     query = args["query"].strip()
     if not query:
         return {"content": [{"type": "text", "text": "Query cannot be empty."}]}
     
     papers_by_doi: dict[str, dict[str, Any]] = {}
+    openalex_failed = False
+    openalex_reason = ""
     
-    # TIER 1: OpenAlex (indexed works)
+    # TIER 1: OpenAlex (indexed works) - with rate limit detection
     try:
         from app.tools.literature_discovery import discover_papers as openalex_discover
         oa_result = await openalex_discover({"query": query, "max_results": 1000})
         oa_text = oa_result["content"][0]["text"]
         
-        # Parse DOIs from OpenAlex result
-        for line in oa_text.split("\n"):
-            if line.startswith("- DOI"):
-                match = re.search(r"DOI (10\.\S+?):", line)
-                if match:
-                    doi = match.group(1)
-                    papers_by_doi[doi] = {
-                        "doi": doi,
-                        "source": "OpenAlex",
-                        "status": "discovered"
-                    }
+        # Check if rate limited (429) or failed
+        if "rate limit" in oa_text.lower() or "429" in oa_text or "Failed" in oa_text:
+            openalex_failed = True
+            openalex_reason = "Rate limited or connection error"
+        else:
+            # Parse DOIs from OpenAlex result
+            for line in oa_text.split("\n"):
+                if line.startswith("- DOI"):
+                    match = re.search(r"DOI (10\.\S+?):", line)
+                    if match:
+                        doi = match.group(1)
+                        papers_by_doi[doi] = {
+                            "doi": doi,
+                            "source": "OpenAlex",
+                            "status": "discovered"
+                        }
     except Exception as e:
-        pass  # Continue with SERP if OpenAlex fails
+        # OpenAlex failed (timeout, connection, rate limit, etc)
+        openalex_failed = True
+        openalex_reason = f"Error: {type(e).__name__}"
     
-    # TIER 2: SERP web search (grey literature, preprints, non-indexed)
+    # TIER 2: SERP web search (always try, with or without OpenAlex)
     try:
         from app.tools.scihub_discovery import discover_papers_via_serp
         serp_result = await discover_papers_via_serp({"query": query, "max_results": 1000})
@@ -113,8 +124,14 @@ async def discover_exhaustive(args: dict[str, Any]) -> dict[str, Any]:
         pass  # Continue if SERP fails
     
     # Return comprehensive list
+    source_msg = ""
+    if openalex_failed:
+        source_msg = f"\n⚠️  OpenAlex {openalex_reason}"
+        if len(papers_by_doi) > 0:
+            source_msg += " - continuing with SERP + Sci-Hub combo"
+    
     lines = [
-        f"📚 EXHAUSTIVE DISCOVERY: {len(papers_by_doi)} unique DOIs found\n",
+        f"📚 EXHAUSTIVE DISCOVERY: {len(papers_by_doi)} unique DOIs found{source_msg}\n",
         "Sources:",
     ]
     
@@ -128,8 +145,11 @@ async def discover_exhaustive(args: dict[str, Any]) -> dict[str, Any]:
             discovery_group=f"exhaustive_{source}",
         )
     
-    for source, count in source_counts.items():
+    for source, count in sorted(source_counts.items(), key=lambda x: -x[1]):
         lines.append(f"  - {source}: {count} papers")
+    
+    if openalex_failed:
+        lines.append(f"\n💡 Research resilience: OpenAlex unavailable, continuing with SERP + Sci-Hub")
     
     lines.append(f"\n✓ Ready for: acquire_papers(dois=[...])")
     
@@ -172,7 +192,7 @@ async def acquire_papers(args: dict[str, Any]) -> dict[str, Any]:
             async with sem:
                 # TIER 1: Try direct OA download (from publisher/repo)
                 try:
-                    from app.tools.literature_discovery import _try_direct_oa_download, _oa_url_for
+                    from app.tools.literature_discovery import _oa_url_for
                     oa_url = await _oa_url_for(doi)
                     if oa_url:
                         try:
@@ -181,7 +201,7 @@ async def acquire_papers(args: dict[str, Any]) -> dict[str, Any]:
                                 if resp.status_code == 200 and resp.content.startswith(b"%PDF"):
                                     pdf_path.write_bytes(resp.content)
                                     update_manifest_entry(doi, status="acquired_oa_direct")
-                                    return f"✓ {doi}: OA direct download", "oa_direct"
+                                    return f"✓ {doi}: OA direct", "oa_direct"
                         except:
                             pass
                 except:
@@ -193,7 +213,7 @@ async def acquire_papers(args: dict[str, Any]) -> dict[str, Any]:
                     if page.markdown and len(page.markdown) > 1500:
                         text_path.write_text(page.markdown, encoding="utf-8")
                         update_manifest_entry(doi, status="acquired_oa_serp")
-                        return f"✓ {doi}: OA via SERP+FireCrawl", "oa_serp"
+                        return f"✓ {doi}: OA via SERP", "oa_serp"
                 except:
                     pass
                 
@@ -214,7 +234,7 @@ async def acquire_papers(args: dict[str, Any]) -> dict[str, Any]:
                 
                 # All failed
                 update_manifest_entry(doi, status="not_acquired")
-                return f"✗ {doi}: not found in OA or Sci-Hub", "failed"
+                return f"✗ {doi}: not found", "failed"
         
         except Exception as exc:
             return f"✗ {doi}: {exc}", "error"
