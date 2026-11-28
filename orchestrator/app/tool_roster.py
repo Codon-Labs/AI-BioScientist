@@ -82,6 +82,7 @@ from app.tools.kinetic_simulation import build_kinetic_simulation_mcp_server
 from app.tools.kraken2_classify import build_kraken2_classify_mcp_server
 from app.tools.lightdock_docking import build_lightdock_docking_mcp_server
 from app.tools.literature_discovery import build_literature_discovery_mcp_server
+from app.tools.scihub_discovery import build_scihub_discovery_mcp_server
 from app.tools.mhcflurry_binding import build_mhcflurry_binding_mcp_server
 from app.tools.memory_recall import build_memory_recall_mcp_server
 from app.tools.md_simulation import MD_ALLOWED_TOOLS, build_md_mcp_server
@@ -203,6 +204,14 @@ TOOL_BUILDERS = {
             # while wiring read_paper (Experiments plan Phase 2).
             "mcp__literature_discovery__download_paper",
             "mcp__literature_discovery__read_paper",
+        ],
+    ),
+    "scihub_discovery": (
+        "scihub_discovery", build_scihub_discovery_mcp_server,
+        [
+            "mcp__scihub_discovery__discover_papers_via_serp",
+            "mcp__scihub_discovery__scrape_scihub_paper",
+            "mcp__scihub_discovery__discover_papers_openalex",
         ],
     ),
     "ensembl": ("ensembl", build_ensembl_mcp_server, ["mcp__ensembl__search_gene"]),
