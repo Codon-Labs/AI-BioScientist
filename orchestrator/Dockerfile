@@ -1,4 +1,6 @@
-FROM python:3.11-slim
+# Pinned to trixie. The floating python:3.11-slim tag follows whichever Debian release is current, and the R
+# toolchain and every apt package name below are tied to a specific release.
+FROM python:3.11-slim-trixie
 
 # Every download below retries. This image pulls 22 artefacts from 8 hosts (GitHub, Zenodo, CRAN,
 # NCBI, S3 ...), and a single bad minute on any of them used to kill a multi-hour build with no
@@ -243,7 +245,7 @@ RUN curl -fsSL --retry 5 --retry-delay 5 --retry-all-errors --retry-max-time 600
 RUN git clone --depth 1 https://github.com/bioinformatics-centre/kaiju.git /tmp/kaiju \
     && cd /tmp/kaiju/src && make \
     && mkdir -p /opt/kaiju && cp -r /tmp/kaiju/bin/* /opt/kaiju/ \
-    && ln -s /opt/kaiju/kaiju /usr/local/bin/kaiju \
+    && for f in /opt/kaiju/kaiju*; do [ -f "$f" ] && [ -x "$f" ] && ln -sf "$f" "/usr/local/bin/$(basename "$f")"; done \
     && cd / && rm -rf /tmp/kaiju
 
 # AMRFinderPlus (app/tools/amrfinder_resistance.py, same cluster) --
@@ -380,19 +382,35 @@ RUN curl -fsSL --retry 5 --retry-delay 5 --retry-all-errors --retry-max-time 600
 # fetched live from Ensembl via biomaRt at run time (per the project's
 # real-time-data constraint) -- no baked-in gene-order or tx2gene
 # reference snapshot.
+# Why r-base-dev and the verification step are here. r-base alone has no Fortran compiler, and R's C++ packages
+# (Rcpp, RcppArmadillo, igraph and everything built on them) link against libgfortran. Without r-base-dev
+# they fail to link, and R reports a failed compile as a WARNING, so Rscript exits 0, Docker marks the layer
+# successful and the package is simply absent. That is how clusterProfiler, Seurat, dada2, WGCNA, poolfstat,
+# SoupX, infercnv, monocle3 and sleuth were missing from an image that looked fine. Giotto was never on CRAN,
+# so it comes from GitHub. System libraries beyond the compiler: libuv1-dev for fs (under sass, bslib, rmarkdown),
+# libglpk-dev and libgmp-dev for igraph, jags for rjags (infercnv), libbz2/liblzma for Rsamtools (dada2),
+# libsqlite3 for sf, libcairo/libxt for plotting, libnlopt for nloptr (lme4, monocle3). rjags is pinned to 4-15
+# because Debian's JAGS is 4.3.2 and current rjags refuses anything below 5. WGCNA goes through BiocManager
+# because its dependencies impute and preprocessCore are Bioconductor packages that install.packages cannot see.
+# The last line fails the build if any package the tools load is not installed.
 RUN apt-get update && apt-get install -y --no-install-recommends \
-       r-base libcurl4-openssl-dev libssl-dev libxml2-dev libfontconfig1-dev \
+       r-base r-base-dev libcurl4-openssl-dev libssl-dev libxml2-dev libfontconfig1-dev \
        libharfbuzz-dev libfribidi-dev libfreetype6-dev libpng-dev libtiff5-dev libjpeg-dev \
-       libhdf5-dev libgdal-dev libgeos-dev libproj-dev libudunits2-dev \
+       libhdf5-dev libgdal-dev libgeos-dev libproj-dev libudunits2-dev libglpk-dev libgmp-dev \
+       libuv1-dev jags libbz2-dev liblzma-dev libsqlite3-dev libcairo2-dev libxt-dev libnlopt-dev \
     && rm -rf /var/lib/apt/lists/* \
+    && export MAKEFLAGS="-j3" \
     && Rscript -e 'install.packages(c("BiocManager", "remotes"), repos="https://cloud.r-project.org")' \
+    && Rscript -e 'install.packages("igraph", repos="https://cloud.r-project.org")' \
     && Rscript -e 'BiocManager::install(c("clusterProfiler", "org.Hs.eg.db", "org.Mm.eg.db"), update=FALSE, ask=FALSE)' \
     && Rscript -e 'install.packages("poolfstat", repos="https://cloud.r-project.org")' \
-    && Rscript -e 'install.packages("WGCNA", repos="https://cloud.r-project.org")' \
+    && Rscript -e 'BiocManager::install(c("impute", "preprocessCore", "GO.db", "WGCNA"), update=FALSE, ask=FALSE)' \
     && Rscript -e 'BiocManager::install(c("TCGAbiolinks", "recount3"), update=FALSE, ask=FALSE)' \
+    && Rscript -e 'remotes::install_version("rjags", version="4-15", repos="https://cloud.r-project.org", upgrade="never")' \
     && Rscript -e 'BiocManager::install(c("dada2", "infercnv", "tximport", "biomaRt", "rhdf5"), update=FALSE, ask=FALSE)' \
-    && Rscript -e 'install.packages(c("Seurat", "hdf5r", "SoupX", "Giotto"), repos="https://cloud.r-project.org")' \
-    && Rscript -e 'remotes::install_github(c("cole-trapnell-lab/monocle3", "pachterlab/sleuth"), upgrade="never")'
+    && Rscript -e 'install.packages(c("Seurat", "hdf5r", "SoupX", "coloc"), repos="https://cloud.r-project.org")' \
+    && Rscript -e 'remotes::install_github(c("cole-trapnell-lab/monocle3", "pachterlab/sleuth", "drieslab/Giotto"), upgrade="never")' \
+    && Rscript -e 'want <- c("igraph","clusterProfiler","org.Hs.eg.db","org.Mm.eg.db","poolfstat","WGCNA","TCGAbiolinks","recount3","dada2","infercnv","tximport","biomaRt","rhdf5","Seurat","hdf5r","SoupX","coloc","monocle3","sleuth","Giotto"); miss <- want[!vapply(want, requireNamespace, logical(1), quietly=TRUE)]; if (length(miss)) { cat("R PACKAGES THAT FAILED TO INSTALL:", miss, "\n"); quit(status=1) }; cat("all", length(want), "R packages load\n")'
 # app/tools/r_scripts/*.R ships with the full app source COPY near the
 # end of this file (not copied separately here) -- Rscript reads it
 # from disk at call time, no build-time compile step needed for it.
