@@ -157,7 +157,7 @@ TOOL_BUILDERS = {
     "pubmed": ("pubmed", build_pubmed_mcp_server, ["mcp__pubmed__search_articles"]),
     "chembl": (
         "chembl", build_chembl_mcp_server,
-        ["mcp__chembl__compound_search", "mcp__chembl__get_bioactivity"],
+        ["mcp__chembl__compound_search", "mcp__chembl__get_bioactivity", "mcp__chembl__get_target_compounds"],
     ),
     "auto3d_conformers": (
         "auto3d_conformers", build_auto3d_conformers_mcp_server,
@@ -191,7 +191,10 @@ TOOL_BUILDERS = {
     "europepmc": ("europepmc", build_europepmc_mcp_server, ["mcp__europepmc__search_europepmc"]),
     "open_targets": (
         "open_targets", build_open_targets_mcp_server,
-        ["mcp__open_targets__search_entities", "mcp__open_targets__get_target_disease_associations"],
+        [
+            "mcp__open_targets__search_entities", "mcp__open_targets__get_target_disease_associations",
+            "mcp__open_targets__search_diseases", "mcp__open_targets__get_disease_target_associations",
+        ],
     ),
     "literature_discovery": (
         "literature_discovery", build_literature_discovery_mcp_server,

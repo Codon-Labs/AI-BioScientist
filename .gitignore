@@ -81,3 +81,6 @@ logs/
 # Local clones of external tools this repo integrates with but doesn't
 # vendor. Not part of this repo's own history.
 external/
+# Local Claude Code context (infra notes, session history). Never committed.
+CLAUDE.md
+docker-compose.livecode.yml

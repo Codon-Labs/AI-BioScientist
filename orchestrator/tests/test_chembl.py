@@ -39,3 +39,18 @@ async def test_get_bioactivity_invalid_id_returns_no_results_gracefully():
     result = await get_bioactivity.handler({"chembl_id": "CHEMBLNOTREAL999999", "max_results": 5})
     text = await text_of(result)
     assert "No bioactivity records found" in text
+
+
+async def test_get_target_compounds_tert_has_chemistry():
+    from app.tools.chembl import get_target_compounds
+    result = await get_target_compounds.handler({"gene_symbol": "TERT", "max_results": 3})
+    text = result["content"][0]["text"]
+    assert "O14746" in text
+    assert "CHEMBL2916" in text
+    assert "measured activities" in text
+
+
+async def test_get_target_compounds_unknown_gene_is_graceful():
+    from app.tools.chembl import get_target_compounds
+    result = await get_target_compounds.handler({"gene_symbol": "ZZNOTAGENE9", "max_results": 3})
+    assert "No reviewed human UniProt entry" in result["content"][0]["text"]

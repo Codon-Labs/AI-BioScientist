@@ -25,7 +25,9 @@ class SearchArticlesInput(TypedDict):
     "search_articles",
     "Search PubMed for articles matching a query. Returns PMID, title, "
     "authors, journal, and year for each match -- use these as citations, "
-    "never invent a PMID or title that wasn't returned here.",
+    "never invent a PMID or title that wasn't returned here. The first "
+    "line gives the TOTAL number of matching PubMed records; use that, not "
+    "the number of articles listed, when counting how studied a topic is.",
     {"query": str, "max_results": int},
 )
 async def search_articles(args: dict[str, Any]) -> dict[str, Any]:
@@ -40,7 +42,9 @@ async def search_articles(args: dict[str, Any]) -> dict[str, Any]:
             params={"db": "pubmed", "term": query, "retmode": "json", "retmax": max_results, "sort": "relevance"},
         )
         search_resp.raise_for_status()
-        pmids = search_resp.json().get("esearchresult", {}).get("idlist", [])
+        esearch = search_resp.json().get("esearchresult", {})
+        pmids = esearch.get("idlist", [])
+        total = esearch.get("count", str(len(pmids)))
 
         if not pmids:
             return {"content": [{"type": "text", "text": "No PubMed results found for this query."}], "articles": []}
@@ -68,7 +72,7 @@ async def search_articles(args: dict[str, Any]) -> dict[str, Any]:
             }
         )
 
-    lines = [
+    lines = [f"PubMed: {total} total matching records, showing {len(articles)}:"] + [
         f"- PMID {a['pmid']}: {a['title']} ({a['authors']}, {a['journal']}, {a['year']})"
         for a in articles
     ]
