@@ -1,0 +1,150 @@
+[
+ {
+  "query": "idiopathic pulmonary fibrosis",
+  "aliases": [
+   "idiopathic pulmonary fibrosis",
+   "IPF"
+  ]
+ },
+ {
+  "query": "chronic obstructive pulmonary disease",
+  "aliases": [
+   "chronic obstructive pulmonary disease",
+   "COPD"
+  ]
+ },
+ {
+  "query": "asthma"
+ },
+ {
+  "query": "systemic scleroderma",
+  "aliases": [
+   "systemic sclerosis",
+   "scleroderma"
+  ],
+  "efo_id": "MONDO_0005100"
+ },
+ {
+  "query": "non-alcoholic fatty liver disease",
+  "aliases": [
+   "non-alcoholic fatty liver",
+   "NAFLD",
+   "MASLD",
+   "NASH"
+  ],
+  "efo_id": "EFO_1001248"
+ },
+ {
+  "query": "primary sclerosing cholangitis",
+  "efo_id": "MONDO_0018646",
+  "aliases": [
+   "primary sclerosing cholangitis",
+   "sclerosing cholangitis"
+  ]
+ },
+ {
+  "query": "chronic kidney disease"
+ },
+ {
+  "query": "rheumatoid arthritis"
+ },
+ {
+  "query": "systemic lupus erythematosus"
+ },
+ {
+  "query": "Crohn's disease",
+  "aliases": [
+   "Crohn's disease",
+   "Crohn disease"
+  ],
+  "efo_id": "MONDO_0005011"
+ },
+ {
+  "query": "ulcerative colitis"
+ },
+ {
+  "query": "psoriasis"
+ },
+ {
+  "query": "type 1 diabetes mellitus",
+  "aliases": [
+   "type 1 diabetes"
+  ]
+ },
+ {
+  "query": "celiac disease",
+  "aliases": [
+   "celiac disease",
+   "coeliac disease"
+  ]
+ },
+ {
+  "query": "ankylosing spondylitis"
+ },
+ {
+  "query": "Alzheimer disease",
+  "aliases": [
+   "Alzheimer disease",
+   "Alzheimer's disease"
+  ]
+ },
+ {
+  "query": "Parkinson disease",
+  "aliases": [
+   "Parkinson disease",
+   "Parkinson's disease"
+  ]
+ },
+ {
+  "query": "amyotrophic lateral sclerosis"
+ },
+ {
+  "query": "type 2 diabetes mellitus",
+  "aliases": [
+   "type 2 diabetes"
+  ]
+ },
+ {
+  "query": "obesity",
+  "efo_id": "MONDO_0011122",
+  "aliases": [
+   "obesity"
+  ]
+ },
+ {
+  "query": "coronary artery disease",
+  "efo_id": "MONDO_0005010",
+  "aliases": [
+   "coronary artery disease",
+   "coronary heart disease"
+  ]
+ },
+ {
+  "query": "atrial fibrillation"
+ },
+ {
+  "query": "heart failure"
+ },
+ {
+  "query": "osteoarthritis"
+ },
+ {
+  "query": "osteoporosis"
+ },
+ {
+  "query": "age-related macular degeneration"
+ },
+ {
+  "query": "glaucoma"
+ },
+ {
+  "query": "gout"
+ },
+ {
+  "query": "atopic eczema",
+  "aliases": [
+   "atopic dermatitis",
+   "atopic eczema"
+  ]
+ }
+]
