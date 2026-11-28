@@ -389,7 +389,9 @@ RUN curl -fsSL --retry 5 --retry-delay 5 --retry-all-errors --retry-max-time 600
 # SoupX, infercnv, monocle3 and sleuth were missing from an image that looked fine. Giotto was never on CRAN,
 # so it comes from GitHub. System libraries beyond the compiler: libuv1-dev for fs (under sass, bslib, rmarkdown),
 # libglpk-dev and libgmp-dev for igraph, jags for rjags (infercnv), libbz2/liblzma for Rsamtools (dada2),
-# libsqlite3 for sf, libcairo/libxt for plotting, libnlopt for nloptr (lme4, monocle3).
+# libsqlite3 for sf, libcairo/libxt for plotting, libnlopt for nloptr (lme4, monocle3). rjags is pinned to 4-15
+# because Debian's JAGS is 4.3.2 and current rjags refuses anything below 5. WGCNA goes through BiocManager
+# because its dependencies impute and preprocessCore are Bioconductor packages that install.packages cannot see.
 # The last line fails the build if any package the tools load is not installed.
 RUN apt-get update && apt-get install -y --no-install-recommends \
        r-base r-base-dev libcurl4-openssl-dev libssl-dev libxml2-dev libfontconfig1-dev \
@@ -402,8 +404,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && Rscript -e 'install.packages("igraph", repos="https://cloud.r-project.org")' \
     && Rscript -e 'BiocManager::install(c("clusterProfiler", "org.Hs.eg.db", "org.Mm.eg.db"), update=FALSE, ask=FALSE)' \
     && Rscript -e 'install.packages("poolfstat", repos="https://cloud.r-project.org")' \
-    && Rscript -e 'install.packages("WGCNA", repos="https://cloud.r-project.org")' \
+    && Rscript -e 'BiocManager::install(c("impute", "preprocessCore", "GO.db", "WGCNA"), update=FALSE, ask=FALSE)' \
     && Rscript -e 'BiocManager::install(c("TCGAbiolinks", "recount3"), update=FALSE, ask=FALSE)' \
+    && Rscript -e 'remotes::install_version("rjags", version="4-15", repos="https://cloud.r-project.org", upgrade="never")' \
     && Rscript -e 'BiocManager::install(c("dada2", "infercnv", "tximport", "biomaRt", "rhdf5"), update=FALSE, ask=FALSE)' \
     && Rscript -e 'install.packages(c("Seurat", "hdf5r", "SoupX", "coloc"), repos="https://cloud.r-project.org")' \
     && Rscript -e 'remotes::install_github(c("cole-trapnell-lab/monocle3", "pachterlab/sleuth", "drieslab/Giotto"), upgrade="never")' \
