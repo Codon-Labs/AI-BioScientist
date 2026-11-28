@@ -669,9 +669,34 @@ async def _download_one(doi: str, out_dir: Path, sem: asyncio.Semaphore) -> str:
             return f"- DOI {doi}: already downloaded -> {existing}"
 
     try:
-        # Sci-Hub mirrors (try ALL)
+        # Sci-Hub mirrors - COMPREHENSIVE GLOBAL LIST
         SCIHUB_MIRRORS = [
+            # Primary CDNs
             "https://sci-hub.se",
+            "https://sci-hub.io",
+            "https://sci-hub.cc",
+            "https://sci-hub.bz",
+            "https://sci-hub.tw",
+            "https://sci-hub.vk",
+            # Regional mirrors
+            "https://sci-hub.hk",
+            "https://sci-hub.la",
+            "https://sci-hub.ac",
+            "https://sci-hub.cn",
+            "https://sci-hub.nz",
+            # Alternate TLDs
+            "https://sci-hub.tv",
+            "https://sci-hub.ws",
+            "https://sci-hub.ga",
+            "https://sci-hub.gq",
+            "https://sci-hub.ml",
+            "https://sci-hub.tk",
+            "https://sci-hub.cf",
+            # Additional mirrors
+            "https://sci-hub.mn",
+            "https://sci-hub.nu",
+            "https://sci-hub.is",
+            "https://sci-hub.hw",
             "https://sci-hub.st",
             "https://sci-hub.hkvisa.net",
             "https://sci-hub.yncjkj.com",
